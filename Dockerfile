@@ -15,8 +15,17 @@ ENV PATH="/root/.local/bin:/root/.cargo/bin:${PATH}"
 
 RUN if [ "${APT_MIRROR}" != "deb.debian.org" ]; then sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true; fi \
     && apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl clang \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends ca-certificates curl clang llvm lld \
+    && rm -rf /var/lib/apt/lists/* \
+    && if ! command -v llvm-ar >/dev/null 2>&1; then \
+         src="$(find /usr/lib/llvm-* /usr/bin -maxdepth 2 -type f -name 'llvm-ar*' 2>/dev/null | head -n1)"; \
+         [ -z "$src" ] && src="$(command -v ar || true)"; \
+         [ -n "$src" ] && ln -sf "$src" /usr/local/bin/llvm-ar; \
+       fi \
+    && if ! command -v wasm-ld >/dev/null 2>&1; then \
+         src="$(find /usr/lib/llvm-* /usr/bin -maxdepth 2 -type f -name 'wasm-ld*' 2>/dev/null | head -n1)"; \
+         [ -n "$src" ] && ln -sf "$src" /usr/local/bin/wasm-ld; \
+       fi
 
 RUN set -eux; \
     arch="$(uname -m)"; \
