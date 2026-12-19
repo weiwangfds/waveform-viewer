@@ -467,6 +467,8 @@ export function ScopeChart(props: ScopeChartProps) {
       nextId: prev.nextId + 1,
       arrowX: mode === "y" && !hasMode ? clampPos(fx) : prev.arrowX,
       arrowY: mode === "x" && !hasMode ? clampPos(fy) : prev.arrowY,
+      arrowTime: mode === "y" && !hasMode ? time : prev.arrowTime,
+      arrowAnchor: mode === "x" && !hasMode ? anchorAtY(y) : prev.arrowAnchor,
     });
   };
 
@@ -638,11 +640,19 @@ export function ScopeChart(props: ScopeChartProps) {
     }
     const meas = props.measurement();
     if (d.kind === "xArrow") {
-      props.measurement.set({ ...meas, arrowY: Math.min(0.98, Math.max(0.02, e.locationY / plotHeight)) });
+      props.measurement.set({
+        ...meas,
+        arrowY: Math.min(0.98, Math.max(0.02, e.locationY / plotHeight)),
+        arrowAnchor: anchorAtY(e.locationY),
+      });
       return;
     }
     if (d.kind === "yArrow") {
-      props.measurement.set({ ...meas, arrowX: Math.min(0.98, Math.max(0.02, e.locationX / plotWidth)) });
+      props.measurement.set({
+        ...meas,
+        arrowX: Math.min(0.98, Math.max(0.02, e.locationX / plotWidth)),
+        arrowTime: xToTime(e.locationX, plotWidth),
+      });
       return;
     }
     if (!("lineId" in d)) return;

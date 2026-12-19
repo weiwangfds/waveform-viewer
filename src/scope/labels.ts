@@ -311,14 +311,18 @@ export function hitTestMeasurement(input: HitTestInput): PlotHit | null {
       if (v < minX) minX = v;
       if (v > maxX) maxX = v;
     }
-    const arrowY = state.arrowY * plotHeight;
+    const arrowAnchor = state.arrowAnchor;
+    const arrowY =
+      arrowAnchor && laneOf[arrowAnchor.channel] >= 0
+        ? voltToY(arrowAnchor.channel, arrowAnchor.value, plotHeight)
+        : state.arrowY * plotHeight;
     const distance = Math.abs(y - arrowY);
     if (x >= minX - 10 && x <= maxX + 10 && distance <= 8 && distance <= best) {
       best = distance;
       hit = { kind: "xArrow" };
     }
   }
-  const arrowX = state.arrowX * plotWidth;
+  const arrowX = state.arrowTime !== null ? timeToX(state.arrowTime, plotWidth) : state.arrowX * plotWidth;
   for (const laneKey of yLanes) {
     const ys: number[] = [];
     for (const line of state.lines) {

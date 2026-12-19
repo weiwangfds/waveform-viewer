@@ -469,10 +469,12 @@ export interface MeasureState {
   nextId: number;
   arrowX: number; // fraction: vertical arrow x for Y intervals
   arrowY: number; // fraction: horizontal arrow y for X intervals
+  arrowTime: number | null; // data time for the vertical interval arrow
+  arrowAnchor: AnnotationAnchor | null; // data voltage anchor for the horizontal interval arrow
 }
 
 export function emptyMeasureState(): MeasureState {
-  return { lines: [], nextId: 1, arrowX: 0.5, arrowY: 0.5 };
+  return { lines: [], nextId: 1, arrowX: 0.5, arrowY: 0.5, arrowTime: null, arrowAnchor: null };
 }
 
 export interface AnnotationAnchor {

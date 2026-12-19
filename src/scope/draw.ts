@@ -244,7 +244,11 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
                 };
 
                 const xSorted = xLines.slice().sort((a, b) => a.time - b.time);
-                const arrowY = meas.arrowY * height;
+                const arrowAnchor = meas.arrowAnchor;
+                const arrowY =
+                  arrowAnchor && laneOf[arrowAnchor.channel] >= 0
+                    ? voltToY(arrowAnchor.channel, arrowAnchor.value, height)
+                    : meas.arrowY * height;
                 if (xSorted.length >= 2) {
                   for (let i = 0; i < xSorted.length - 1; i++) {
                     const a = xSorted[i];
@@ -322,7 +326,7 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
                   chipAt(text, left, (topY + bottomY) / 2 - 9, measureColor);
                 };
 
-                const arrowX = meas.arrowX * width;
+                const arrowX = meas.arrowTime !== null ? xOf(meas.arrowTime) : meas.arrowX * width;
                 const laneKeys: number[] = [];
                 const effectiveLane = (line: CursorLine) => laneOf[line.channel];
                 for (const line of yLines) {
