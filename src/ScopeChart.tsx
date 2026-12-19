@@ -119,7 +119,7 @@ export function ScopeChart(props: ScopeChartProps) {
   let plotWidth = 0;
   let plotHeight = 0;
   let drag:
-    | { kind: "pan"; startX: number; range: [number, number] }
+    | { kind: "pan"; startX: number; range: [number, number]; lastX: number; lastY: number }
     | { kind: "box"; startX: number; startY: number }
     | { kind: "shape"; tool: AnnotationDrawTool; startX: number; startY: number; points: { x: number; y: number }[] }
     | { kind: "xLine" | "yLine"; lineId: number; startX: number; range: [number, number] }
@@ -523,11 +523,19 @@ export function ScopeChart(props: ScopeChartProps) {
       drag = { ...hit, startX: e.locationX, range: currentRange() };
       plotGesture.set(hit.kind);
     } else {
-      drag = { kind: "pan", startX: e.locationX, range: currentRange() };
+      drag = {
+        kind: "pan",
+        startX: e.locationX,
+        range: currentRange(),
+        lastX: e.locationX,
+        lastY: e.locationY,
+      };
       plotGesture.set("pan");
     }
-    if (drag.kind === "pan") updateCursor(e.locationX, e.locationY);
-    else cursorFrac.set(null);
+    // While panning, hide the hover readout: it would otherwise trigger
+    // per-pixel sample/extent requests that compete with trace refreshes.
+    cursorFrac.set(null);
+    hoverHit.set(null);
     return true;
   };
 
@@ -555,13 +563,14 @@ export function ScopeChart(props: ScopeChartProps) {
       return;
     }
     if (d.kind === "pan") {
+      d.lastX = e.locationX;
+      d.lastY = e.locationY;
       const dx = e.locationX - d.startX;
       if (Math.abs(dx) > 3) {
         const span = d.range[1] - d.range[0];
         const delta = -(dx / plotWidth) * span;
         setViewRange(d.range[0] + delta, d.range[1] + delta);
       }
-      updateCursor(e.locationX, e.locationY);
       return;
     }
     const meas = props.measurement();
@@ -594,6 +603,10 @@ export function ScopeChart(props: ScopeChartProps) {
     const d = drag;
     drag = null;
     plotGesture.set(null);
+    if (d?.kind === "pan") {
+      updateCursor(d.lastX, d.lastY);
+      return;
+    }
     if (d?.kind === "shape") {
       const preview = shapePreview();
       shapePreview.set(null);
@@ -681,11 +694,40 @@ export function ScopeChart(props: ScopeChartProps) {
     props.boxZoom.set(false);
   };
 
+  const readoutCenter = signal<number | null>(null);
+  let readoutTimer: number | undefined;
+  let readoutMeta: unknown = null;
+  effect(() => {
+    const m = meta();
+    if (!m) {
+      readoutMeta = null;
+      readoutCenter.set(null);
+      clearTimeout(readoutTimer);
+      return;
+    }
+    const [x0, x1] = currentRange();
+    const center = (x0 + x1) / 2;
+    clearTimeout(readoutTimer);
+    if (m !== readoutMeta) {
+      readoutMeta = m;
+      readoutCenter.set(center);
+      return;
+    }
+    // Keep the center readout off the drag path; refresh once the view settles.
+    readoutTimer = setTimeout(() => {
+      readoutCenter.set(center);
+    }, 140);
+  });
+  effect(() => () => clearTimeout(readoutTimer));
   const centerValues = computed(() => {
     mathRevision();
     if (!meta() || !store.length()) return [] as number[];
-    const [x0, x1] = currentRange();
-    return store.valuesAt((x0 + x1) / 2);
+    const center = readoutCenter();
+    if (center === null) {
+      const [x0, x1] = currentRange();
+      return store.valuesAt((x0 + x1) / 2);
+    }
+    return store.valuesAt(center);
   });
 
   const formatReadout = (channel: number) => {

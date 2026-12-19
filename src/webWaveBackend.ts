@@ -67,7 +67,11 @@ function putOldest<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void 
 type TraceEntry = { trace: string; opts: number[] };
 type TraceRequest = { channel: number; options: number[]; key: string };
 
-const TRACE_DEBOUNCE_MS = 60;
+// Maximum interval between trace refreshes while dragging/zooming. Leading
+// fetches are throttled rather than purely trailing-debounced, so newly
+// exposed time ranges during a long pan fill in while the drag is active.
+const TRACE_DEBOUNCE_MS = 90;
+const TRACE_FOLLOWUP_MS = 80;
 
 function formatPathCoord(value: number): string {
   const rounded = Math.round(value * 100) / 100;
@@ -173,11 +177,19 @@ class WebWaveEngine implements WaveEngine {
   private readonly traceTimers = new Map<string, number>();
   private readonly traceBusy = new Set<string>();
   private readonly valuesCache = new Map<string, number[]>();
-  private readonly valuesPending = new Set<string>();
+  private readonly valuesLatest = new Map<string, number[]>();
+  private readonly valuesDesired = new Map<string, { time: number; key: string }>();
+  private readonly valuesTimers = new Map<string, number>();
+  private readonly valuesBusy = new Set<string>();
   private readonly sampleCache = new Map<string, number>();
-  private readonly samplePending = new Set<string>();
+  private readonly sampleLatest = new Map<string, number>();
+  private readonly sampleDesired = new Map<string, { channel: number; time: number; key: string }>();
+  private readonly sampleTimers = new Map<string, number>();
+  private readonly sampleBusy = new Set<string>();
   private readonly extentCache = new Map<string, [number, number]>();
-  private readonly extentPending = new Set<string>();
+  private readonly extentDesired = new Map<string, { channel: number; i0: number; i1: number; key: string }>();
+  private readonly extentTimers = new Map<string, number>();
+  private readonly extentBusy = new Set<string>();
 
   constructor(id: string, apiBase: string, values: number[]) {
     this.id = id;
@@ -249,31 +261,67 @@ class WebWaveEngine implements WaveEngine {
     const key = `${channel}|${i0}|${i1}|${this.configKey()}`;
     const cached = this.extentCache.get(key);
     if (cached) return cached;
-    // Avoid flooding the API with per-hover-pixel extent checks; exact range
-    // queries are useful for auto-range / large visible windows.
+    // Avoid flooding the API with per-hover-pixel extent checks; coalesce to
+    // the latest requested range per channel and refresh after interaction.
     const count = Math.abs(i1 - i0);
     const minSamples = Math.max(1, Math.floor(this.rows / 2000));
-    if (!this.disposed && count >= minSamples && !this.extentPending.has(key)) {
-      this.extentPending.add(key);
-      void postJson<{ values: number[] }>(this.url("extent"), {
-        channel,
-        i0,
-        i1,
-        ...this.configPayload(),
-      })
-        .then((response) => {
-          if (this.disposed) return;
-          const lo = response.values[0];
-          const hi = response.values[1];
-          if (Number.isFinite(lo) && Number.isFinite(hi)) {
-            putOldest(this.extentCache, key, [lo, hi], EXTENT_CACHE_LIMIT);
-            this.bump();
-          }
-        })
-        .catch(() => {})
-        .finally(() => this.extentPending.delete(key));
+    if (!this.disposed && count >= minSamples) {
+      const group = `${channel}|${this.configKey()}`;
+      const previous = this.extentDesired.get(group);
+      if (!previous || previous.key !== key) {
+        this.extentDesired.set(group, { channel, i0, i1, key });
+        const existingTimer = this.extentTimers.get(group);
+        if (existingTimer !== undefined) {
+          clearTimeout(existingTimer);
+          this.extentTimers.delete(group);
+        }
+        if (!this.extentBusy.has(group)) {
+          const timer = setTimeout(() => {
+            this.extentTimers.delete(group);
+            this.flushExtent(group);
+          }, 80);
+          this.extentTimers.set(group, timer);
+        }
+      }
     }
     return base;
+  }
+
+  private flushExtent(group: string): void {
+    if (this.disposed || this.extentBusy.has(group)) return;
+    const desired = this.extentDesired.get(group);
+    if (!desired) return;
+    this.extentDesired.delete(group);
+    if (this.extentCache.has(desired.key)) return;
+    this.extentBusy.add(group);
+    const version = this.configVersion;
+    void postJson<{ values: number[] }>(this.url("extent"), {
+      channel: desired.channel,
+      i0: desired.i0,
+      i1: desired.i1,
+      ...this.configPayload(),
+    })
+      .then((response) => {
+        if (this.disposed || version !== this.configVersion) return;
+        const lo = response.values[0];
+        const hi = response.values[1];
+        if (Number.isFinite(lo) && Number.isFinite(hi)) {
+          putOldest(this.extentCache, desired.key, [lo, hi], EXTENT_CACHE_LIMIT);
+          this.bump();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.extentBusy.delete(group);
+        if (this.disposed || version !== this.configVersion) return;
+        if (this.extentDesired.has(group) && !this.extentTimers.has(group)) {
+          const timer = setTimeout(() => {
+            this.extentTimers.delete(group);
+            this.flushExtent(group);
+          }, 20);
+          this.extentTimers.set(group, timer);
+        }
+      });
   }
 
   y(): number {
@@ -284,43 +332,123 @@ class WebWaveEngine implements WaveEngine {
     const key = `${time}|${this.configKey()}`;
     const cached = this.valuesCache.get(key);
     if (cached) return cached;
-    if (!this.disposed && !this.valuesPending.has(key)) {
-      this.valuesPending.add(key);
-      void postJson<{ values: number[] }>(this.url("values-at"), {
-        time,
-        ...this.configPayload(),
-      })
-        .then((response) => {
-          if (this.disposed) return;
-          putOldest(this.valuesCache, key, response.values, VALUES_CACHE_LIMIT);
-          this.bump();
-        })
-        .catch(() => {})
-        .finally(() => this.valuesPending.delete(key));
+    const group = this.configKey();
+    const fallback = this.valuesLatest.get(group);
+    if (!this.disposed) {
+      const previous = this.valuesDesired.get(group);
+      if (!previous || previous.key !== key) {
+        this.valuesDesired.set(group, { time, key });
+        const existingTimer = this.valuesTimers.get(group);
+        if (existingTimer !== undefined) {
+          clearTimeout(existingTimer);
+          this.valuesTimers.delete(group);
+        }
+        if (!fallback) {
+          this.flushValues(group);
+        } else if (!this.valuesBusy.has(group)) {
+          const timer = setTimeout(() => {
+            this.valuesTimers.delete(group);
+            this.flushValues(group);
+          }, 90);
+          this.valuesTimers.set(group, timer);
+        }
+      }
     }
-    return Array.from({ length: DEFAULT_TOTAL_CHANNELS }, () => NaN);
+    return fallback ?? Array.from({ length: DEFAULT_TOTAL_CHANNELS }, () => NaN);
+  }
+
+  private flushValues(group: string): void {
+    if (this.disposed || this.valuesBusy.has(group)) return;
+    const desired = this.valuesDesired.get(group);
+    if (!desired) return;
+    this.valuesDesired.delete(group);
+    if (this.valuesCache.has(desired.key)) return;
+    this.valuesBusy.add(group);
+    const version = this.configVersion;
+    void postJson<{ values: number[] }>(this.url("values-at"), {
+      time: desired.time,
+      ...this.configPayload(),
+    })
+      .then((response) => {
+        if (this.disposed || version !== this.configVersion) return;
+        putOldest(this.valuesCache, desired.key, response.values, VALUES_CACHE_LIMIT);
+        putOldest(this.valuesLatest, group, response.values, 8);
+        this.bump();
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.valuesBusy.delete(group);
+        if (this.disposed || version !== this.configVersion) return;
+        if (this.valuesDesired.has(group) && !this.valuesTimers.has(group)) {
+          const timer = setTimeout(() => {
+            this.valuesTimers.delete(group);
+            this.flushValues(group);
+          }, 20);
+          this.valuesTimers.set(group, timer);
+        }
+      });
   }
 
   sample(channel: number, time: number): number {
     const key = `${channel}|${time}|${this.configKey()}`;
     const cached = this.sampleCache.get(key);
     if (cached !== undefined) return cached;
-    if (!this.disposed && !this.samplePending.has(key)) {
-      this.samplePending.add(key);
-      void postJson<{ value: number }>(this.url("sample"), {
-        channel,
-        time,
-        ...this.configPayload(),
-      })
-        .then((response) => {
-          if (this.disposed) return;
-          putOldest(this.sampleCache, key, response.value, SAMPLE_CACHE_LIMIT);
-          this.bump();
-        })
-        .catch(() => {})
-        .finally(() => this.samplePending.delete(key));
+    const group = `${channel}|${this.configKey()}`;
+    const fallback = this.sampleLatest.get(group);
+    if (!this.disposed) {
+      const previous = this.sampleDesired.get(group);
+      if (!previous || previous.key !== key) {
+        this.sampleDesired.set(group, { channel, time, key });
+        const existingTimer = this.sampleTimers.get(group);
+        if (existingTimer !== undefined) {
+          clearTimeout(existingTimer);
+          this.sampleTimers.delete(group);
+        }
+        if (fallback === undefined) {
+          this.flushSample(group);
+        } else if (!this.sampleBusy.has(group)) {
+          const timer = setTimeout(() => {
+            this.sampleTimers.delete(group);
+            this.flushSample(group);
+          }, 50);
+          this.sampleTimers.set(group, timer);
+        }
+      }
     }
-    return NaN;
+    return fallback ?? NaN;
+  }
+
+  private flushSample(group: string): void {
+    if (this.disposed || this.sampleBusy.has(group)) return;
+    const desired = this.sampleDesired.get(group);
+    if (!desired) return;
+    this.sampleDesired.delete(group);
+    if (this.sampleCache.has(desired.key)) return;
+    this.sampleBusy.add(group);
+    const version = this.configVersion;
+    void postJson<{ value: number }>(this.url("sample"), {
+      channel: desired.channel,
+      time: desired.time,
+      ...this.configPayload(),
+    })
+      .then((response) => {
+        if (this.disposed || version !== this.configVersion) return;
+        putOldest(this.sampleCache, desired.key, response.value, SAMPLE_CACHE_LIMIT);
+        putOldest(this.sampleLatest, group, response.value, 16);
+        this.bump();
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.sampleBusy.delete(group);
+        if (this.disposed || version !== this.configVersion) return;
+        if (this.sampleDesired.has(group) && !this.sampleTimers.has(group)) {
+          const timer = setTimeout(() => {
+            this.sampleTimers.delete(group);
+            this.flushSample(group);
+          }, 20);
+          this.sampleTimers.set(group, timer);
+        }
+      });
   }
 
   trace(channel: number, options: number[]): string {
@@ -334,16 +462,17 @@ class WebWaveEngine implements WaveEngine {
     if (!previousDesired || previousDesired.key !== key) {
       this.traceDesired.set(group, { channel, options: options.slice(), key });
       const existingTimer = this.traceTimers.get(group);
-      if (existingTimer !== undefined) {
-        clearTimeout(existingTimer);
-        this.traceTimers.delete(group);
-      }
       if (!fallback) {
         // First trace after opening: fetch immediately instead of waiting.
+        if (existingTimer !== undefined) {
+          clearTimeout(existingTimer);
+          this.traceTimers.delete(group);
+        }
         this.flushTrace(group);
-      } else if (!this.traceBusy.has(group)) {
-        // While the user keeps zooming, only the last view is fetched; the
-        // previous trace is re-projected synchronously on every frame.
+      } else if (!this.traceBusy.has(group) && existingTimer === undefined) {
+        // Do not reset an already scheduled refresh on every pointer move:
+        // let it fire (at most every TRACE_DEBOUNCE_MS) so the exact trace
+        // progressively fills newly exposed regions during a long drag.
         const timer = setTimeout(() => {
           this.traceTimers.delete(group);
           this.flushTrace(group);
@@ -385,7 +514,7 @@ class WebWaveEngine implements WaveEngine {
           const timer = setTimeout(() => {
             this.traceTimers.delete(group);
             this.flushTrace(group);
-          }, 20);
+          }, TRACE_FOLLOWUP_MS);
           this.traceTimers.set(group, timer);
         }
       });
@@ -472,17 +601,28 @@ class WebWaveEngine implements WaveEngine {
     this.traceDesired.clear();
     this.traceLatest.clear();
     this.traceCache.clear();
+    for (const timer of this.valuesTimers.values()) clearTimeout(timer);
+    this.valuesTimers.clear();
+    this.valuesDesired.clear();
+    this.valuesLatest.clear();
     this.valuesCache.clear();
+    for (const timer of this.sampleTimers.values()) clearTimeout(timer);
+    this.sampleTimers.clear();
+    this.sampleDesired.clear();
+    this.sampleLatest.clear();
     this.sampleCache.clear();
+    for (const timer of this.extentTimers.values()) clearTimeout(timer);
+    this.extentTimers.clear();
+    this.extentDesired.clear();
     this.extentCache.clear();
   }
 
   dispose(): void {
     this.disposed = true;
     this.clearSyncCaches();
-    this.valuesPending.clear();
-    this.samplePending.clear();
-    this.extentPending.clear();
+    this.valuesBusy.clear();
+    this.sampleBusy.clear();
+    this.extentBusy.clear();
   }
 }
 
