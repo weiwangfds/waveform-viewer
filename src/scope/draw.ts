@@ -371,6 +371,16 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
               const annState = annotations();
               if (span0 > 0 && annState.items.length > 0) {
                 const xOfAnn = (time: number) => ((time - x0) / span0) * width;
+                const laneOfChannel = channelLanes();
+                const yOfAnchor = (
+                  anchor: { channel: number; value: number } | null | undefined,
+                  fallbackY: number,
+                ): number => {
+                  if (!anchor) return fallbackY;
+                  if ((laneOfChannel[anchor.channel] ?? -1) < 0) return fallbackY;
+                  const mapped = voltToY(anchor.channel, anchor.value, height);
+                  return Number.isFinite(mapped) ? mapped : fallbackY;
+                };
                 const visible = annState.items
                   .filter((annotation) => {
                     const end =
@@ -401,8 +411,10 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
                   if (annotation.endTime === null || !(annotation.endTime > annotation.time)) continue;
                   const left = Math.max(0, xOfAnn(annotation.time));
                   const right = Math.min(width, xOfAnn(annotation.endTime));
-                  const top = Math.max(0, annotation.box.y0 * height);
-                  const bottom = Math.min(height, annotation.box.y1 * height);
+                  const rawTop = yOfAnchor(annotation.box.topAnchor, annotation.box.y0 * height);
+                  const rawBottom = yOfAnchor(annotation.box.bottomAnchor, annotation.box.y1 * height);
+                  const top = Math.max(0, Math.min(rawTop, rawBottom));
+                  const bottom = Math.min(height, Math.max(rawTop, rawBottom));
                   if (!(right > left) || !(bottom > top)) continue;
                   cx.save();
                   cx.globalAlpha = 0.1;
@@ -447,7 +459,10 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
                   if (annotation.shape !== "arrow" && annotation.shape !== "pen") continue;
                   const source = annotation.points;
                   if (!source || source.length < 2) continue;
-                  const pts = source.map((point) => ({ x: xOfAnn(point.time), y: point.fy * height }));
+                  const pts = source.map((point) => ({
+                    x: xOfAnn(point.time),
+                    y: yOfAnchor(point.anchor, point.fy * height),
+                  }));
                   cx.strokeStyle = annotation.color;
                   cx.fillStyle = annotation.color;
                   cx.lineWidth = 1.7;
@@ -506,9 +521,13 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
                 };
                 const occupied: { left: number; right: number; top: number; bottom: number }[] = [];
                 for (const annotation of visible) {
-                  if (annotation.shape === "text" && annotation.labelFy !== null) {
+                  const labelFyY =
+                    annotation.labelFy !== null
+                      ? yOfAnchor(annotation.labelAnchor, annotation.labelFy * height)
+                      : null;
+                  if (annotation.shape === "text" && labelFyY !== null) {
                     const ax = xOfAnn(annotation.time);
-                    const ay = annotation.labelFy * height;
+                    const ay = labelFyY;
                     if (ax >= -6 && ax <= width + 6 && ay >= 0 && ay <= height) {
                       cx.beginPath();
                       cx.arc(Math.max(0, Math.min(width, ax)), Math.max(0, Math.min(height, ay)), 4, 0, Math.PI * 2);
@@ -535,8 +554,8 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
                   const anchorX = Math.max(0, Math.min(width, xOfAnn(anchorTime)));
                   const label = fitLabel(annotation.text, 220);
                   const chipW = cx.measureText(label).width + 12;
-                  const isCursorText = annotation.shape === "text" && annotation.labelFy !== null;
-                  const cursorY = annotation.labelFy !== null ? annotation.labelFy * height : 4;
+                  const isCursorText = annotation.shape === "text" && labelFyY !== null;
+                  const cursorY = labelFyY !== null ? labelFyY : 4;
                   const cursorX = Math.max(0, Math.min(width, xOfAnn(annotation.time)));
                   const desiredLeft = isCursorText
                     ? cursorX + 10 + chipW <= width - 3
@@ -549,17 +568,20 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
                           annotation.shape === "text" || annotation.shape === "range" ? anchorX + 6 : anchorX + 4,
                         ),
                       );
-                  const minFy =
+                  const shapeTop =
                     annotation.box !== null
-                      ? annotation.box.y0
+                      ? Math.min(
+                          yOfAnchor(annotation.box.topAnchor, annotation.box.y0 * height),
+                          yOfAnchor(annotation.box.bottomAnchor, annotation.box.y1 * height),
+                        )
                       : points && points.length
-                        ? Math.min(...points.map((point) => point.fy))
+                        ? Math.min(...points.map((point) => yOfAnchor(point.anchor, point.fy * height)))
                         : 0;
                   let top = isCursorText
                     ? Math.max(3, Math.min(height - 21, cursorY - 22))
                     : annotation.shape === "text" || annotation.shape === "range"
                       ? 4
-                      : Math.max(3, Math.min(height - 21, minFy * height + 4));
+                      : Math.max(3, Math.min(height - 21, shapeTop + 4));
                   for (let row = 0; row < 14; row++) {
                     if (top + 18 > height - 3) {
                       top = Math.max(3, height - 21);

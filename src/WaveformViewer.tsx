@@ -24,6 +24,7 @@ import {
   meta,
   referenceState,
   refreshVirtualRanges,
+  type AnnotationAnchor,
   type AnnotationDrawTool,
   type AnnotationShapeDraft,
   type AnnotationState,
@@ -380,8 +381,13 @@ export function WaveformViewer(props: {
     void annotationMotion.play({ ...motions.fadeInUp, duration: 180 });
   };
 
-  const openAnnotationEditor = (time: number, endTime: number | null = null, labelFy: number | null = null) => {
-    beginAnnotationDraft(createPointDraft(time, endTime, labelFy, nextAnnotationColor()));
+  const openAnnotationEditor = (
+    time: number,
+    endTime: number | null = null,
+    labelFy: number | null = null,
+    labelAnchor: AnnotationAnchor | null = null,
+  ) => {
+    beginAnnotationDraft(createPointDraft(time, endTime, labelFy, labelAnchor, nextAnnotationColor()));
   };
 
   const openShapeAnnotationEditor = (draft: AnnotationShapeDraft) => {

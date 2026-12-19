@@ -15,9 +15,11 @@ import {
   sampleChannel,
   store,
   zoomRange,
+  type AnnotationAnchor,
   type AnnotationDrawTool,
   type AnnotationShapeDraft,
   type AnnotationState,
+  type WaveAnnotation,
   type CursorLine,
   type MathConfig,
   type MeasureState,
@@ -82,7 +84,12 @@ export interface ScopeChartProps {
   measurement: Signal<MeasureState>;
   annotations: Signal<AnnotationState>;
   annotationsOpen: Signal<boolean>;
-  onAddAnnotation: (time: number, endTime?: number | null, labelFy?: number | null) => void;
+  onAddAnnotation: (
+    time: number,
+    endTime?: number | null,
+    labelFy?: number | null,
+    labelAnchor?: AnnotationAnchor | null,
+  ) => void;
   onAddShapeAnnotation: (draft: AnnotationShapeDraft) => void;
   onEditAnnotation: (id: number) => void;
   onDeleteAnnotation: (id: number) => void;
@@ -227,6 +234,35 @@ export function ScopeChart(props: ScopeChartProps) {
     props.view.set(clampView(time - span / 2, time + span / 2, m.span, m.step));
   };
 
+  const jumpToAnnotation = (annotation: WaveAnnotation) => {
+    const m = meta();
+    if (!m || !(m.span > 0)) return;
+    cancelViewAnimation();
+    let start = annotation.time;
+    let end = annotation.endTime ?? annotation.time;
+    if (annotation.points) {
+      for (const point of annotation.points) {
+        if (point.time < start) start = point.time;
+        if (point.time > end) end = point.time;
+      }
+    }
+    if (!(end > start)) end = start;
+    const current = currentRange();
+    const currentSpan = current[1] - current[0];
+    const baseSpan = Math.min(m.span, Math.max(m.step * 10, m.span * 0.1));
+    const rangeSpan = end - start;
+    const span = Math.min(
+      m.span,
+      Math.max(
+        m.step * 2,
+        rangeSpan > 0 ? Math.max(baseSpan, rangeSpan * 1.4) : Math.min(baseSpan, currentSpan),
+      ),
+    );
+    const center = (start + end) / 2;
+    markInteractive();
+    props.view.set(clampView(center - span / 2, center + span / 2, m.span, m.step));
+  };
+
   const setViewRange = (a: number, b: number) => {
     const m = meta();
     if (!m || !(m.span > 0)) return;
@@ -289,6 +325,25 @@ export function ScopeChart(props: ScopeChartProps) {
     const padY = Math.min(7, bounds.height * 0.08);
     const traceHeight = Math.max(1, bounds.height - padY * 2);
     return { top: bounds.top, height: bounds.height, padY, traceHeight, y0: range.y0, y1: range.y1 };
+  };
+
+  const anchorAtY = (y: number): AnnotationAnchor | null => {
+    const groups = lanes();
+    const ranges = laneRanges();
+    if (!groups.length || !ranges.length || !(plotHeight > 0)) return null;
+    const clamped = Math.max(0, Math.min(plotHeight, y));
+    const lane = laneAtY(clamped);
+    if (lane < 0 || lane >= groups.length || lane >= ranges.length) return null;
+    const channel = groups[lane][0];
+    const range = ranges[lane];
+    if (channel === undefined || !range) return null;
+    const bounds = lanePixelBounds(lane);
+    if (!(bounds.height > 0)) return null;
+    const padY = Math.min(7, bounds.height * 0.08);
+    const traceHeight = Math.max(1, bounds.height - padY * 2);
+    const ratio = Math.max(0, Math.min(1, (clamped - bounds.top - padY) / traceHeight));
+    const value = range.y1 - ratio * (range.y1 - range.y0);
+    return Number.isFinite(value) ? { channel, value } : null;
   };
 
   const laneRangeText = (lane: number, which: "min" | "max") => {
@@ -434,12 +489,19 @@ export function ScopeChart(props: ScopeChartProps) {
       state: props.annotations(),
       x0,
       x1,
+      voltToY: (channel, value) => {
+        const lane = channelLanes()[channel] ?? -1;
+        return lane >= 0 ? voltToY(channel, value, plotHeight) : NaN;
+      },
     });
     const items: MenuItem[] = [
       { label: t("scope.menu.addX"), onSelect: () => addCursorLine("x", x, y) },
       { label: t("scope.menu.addY"), onSelect: () => addCursorLine("y", x, y) },
       { type: "separator" },
-      { label: t(ANNOTATION_SHAPE_META.text.menuKey), onSelect: () => props.onAddAnnotation(time, null, labelFy) },
+      {
+        label: t(ANNOTATION_SHAPE_META.text.menuKey),
+        onSelect: () => props.onAddAnnotation(time, null, labelFy, anchorAtY(y)),
+      },
       ...DRAW_TOOL_SHAPES.map((shape) => ({
         label: t(ANNOTATION_SHAPE_META[shape].menuKey),
         onSelect: () => props.annotationTool.set(shape),
@@ -631,11 +693,18 @@ export function ScopeChart(props: ScopeChartProps) {
         if (right - left < 6 || bottom - top < 6) return;
         const t1 = toTime(left);
         const t2 = toTime(right);
+        const topAnchor = anchorAtY(top);
+        const bottomAnchor = anchorAtY(bottom);
         draft = {
           shape: d.tool,
           time: Math.min(t1, t2),
           endTime: Math.max(t1, t2),
-          box: { y0: toFy(top), y1: toFy(bottom) },
+          box: {
+            y0: toFy(top),
+            y1: toFy(bottom),
+            ...(topAnchor ? { topAnchor } : {}),
+            ...(bottomAnchor ? { bottomAnchor } : {}),
+          },
           points: null,
         };
       } else if (d.tool === "arrow") {
@@ -648,19 +717,28 @@ export function ScopeChart(props: ScopeChartProps) {
         const t2 = toTime(bx);
         const minT = Math.min(t1, t2);
         const maxT = Math.max(t1, t2);
+        const ayAnchor = anchorAtY(ay);
+        const byAnchor = anchorAtY(by);
         draft = {
           shape: "arrow",
           time: minT,
           endTime: maxT > minT ? maxT : null,
           box: null,
           points: [
-            { time: t1, fy: toFy(ay) },
-            { time: t2, fy: toFy(by) },
+            { time: t1, fy: toFy(ay), ...(ayAnchor ? { anchor: ayAnchor } : {}) },
+            { time: t2, fy: toFy(by), ...(byAnchor ? { anchor: byAnchor } : {}) },
           ],
         };
       } else {
         const rawPoints = d.points.length > 1 ? d.points : d.points.concat({ x: preview.x1, y: preview.y1 });
-        const mapped = rawPoints.map((point) => ({ time: toTime(point.x), fy: toFy(point.y) }));
+        const mapped = rawPoints.map((point) => {
+          const anchor = anchorAtY(point.y);
+          return {
+            time: toTime(point.x),
+            fy: toFy(point.y),
+            ...(anchor ? { anchor } : {}),
+          };
+        });
         let minT = Infinity;
         let maxT = -Infinity;
         for (const point of mapped) {
@@ -1446,6 +1524,7 @@ export function ScopeChart(props: ScopeChartProps) {
         <AnnotationPanel
           annotations={props.annotations}
           range={currentRange}
+          onJump={jumpToAnnotation}
           onEdit={props.onEditAnnotation}
           onDelete={props.onDeleteAnnotation}
         />

@@ -475,14 +475,22 @@ export function emptyMeasureState(): MeasureState {
   return { lines: [], nextId: 1, arrowX: 0.5, arrowY: 0.5 };
 }
 
+export interface AnnotationAnchor {
+  channel: number;
+  value: number;
+}
+
 export interface AnnotationBox {
   y0: number;
   y1: number;
+  topAnchor?: AnnotationAnchor | null;
+  bottomAnchor?: AnnotationAnchor | null;
 }
 
 export interface AnnotationPoint {
   time: number;
   fy: number;
+  anchor?: AnnotationAnchor | null;
 }
 
 export type AnnotationShape = "text" | "range" | "rect" | "ellipse" | "arrow" | "pen";
@@ -503,6 +511,7 @@ export interface WaveAnnotation {
   time: number; // anchor time in microseconds
   endTime: number | null; // range end in microseconds; null for a point annotation
   labelFy: number | null; // normalized cursor height for text annotations
+  labelAnchor?: AnnotationAnchor | null; // data-space voltage anchor for text annotations
   box: AnnotationBox | null; // normalized plot height range for rect/ellipse annotations
   points: AnnotationPoint[] | null; // normalized points for arrow/pen annotations
   color: string;

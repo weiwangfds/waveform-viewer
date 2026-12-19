@@ -1,6 +1,6 @@
 import { Scroll, Text, token, View, type Accessor } from "nsh";
 import { t } from "nsh/i18n";
-import type { AnnotationState } from "./scopeData";
+import type { AnnotationState, WaveAnnotation } from "./scopeData";
 import { annotationShapeLabel, annotationTimeLabel } from "./scope/annotations";
 import { Hint, Icon } from "./ui/Icon";
 
@@ -16,6 +16,7 @@ const iconButtonStyle = {
 export interface AnnotationPanelProps {
   annotations: Accessor<AnnotationState>;
   range: Accessor<[number, number]>;
+  onJump: (annotation: WaveAnnotation) => void;
   onEdit: (id: number) => void;
   onDelete: (id: number) => void;
 }
@@ -104,6 +105,18 @@ export function AnnotationPanel(props: AnnotationPanelProps) {
                       >
                         {annotationTimeLabel(a, props.range()[1] - props.range()[0])}
                       </Text>
+                    </View>
+                    <View
+                      role="button"
+                      testID={`annotation-jump-${a.id}`}
+                      accessibilityLabel={t("scope.jumpAnnotationLabel", { name })}
+                      tooltip={<Hint label={t("scope.jumpAnnotation")} />}
+                      onPress={() => props.onJump(a)}
+                      style={iconButtonStyle}
+                      hoverStyle={{ backgroundColor: "rgba(59,130,246,0.14)" }}
+                      activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                    >
+                      <Icon name="locate" size={13} color="foreground" />
                     </View>
                     <View
                       role="button"

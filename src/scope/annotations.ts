@@ -1,6 +1,7 @@
 import { t, type TranslationKey } from "nsh/i18n";
 import {
   formatTimeValue,
+  type AnnotationAnchor,
   type AnnotationBox,
   type AnnotationDrawTool,
   type AnnotationPoint,
@@ -107,6 +108,18 @@ export function annotationDrawHint(tool: AnnotationDrawTool | null): Translation
   return (tool ? ANNOTATION_SHAPE_META[tool].hintKey : null) ?? "scope.hint.pen";
 }
 
+function parseAnchor(raw: unknown): AnnotationAnchor | null {
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  const channel =
+    typeof value.channel === "number" && Number.isFinite(value.channel) && value.channel >= 0
+      ? Math.floor(value.channel)
+      : NaN;
+  const voltage = typeof value.value === "number" && Number.isFinite(value.value) ? value.value : NaN;
+  if (!Number.isFinite(channel) || !Number.isFinite(voltage)) return null;
+  return { channel, value: voltage };
+}
+
 function parsePoints(raw: unknown): AnnotationPoint[] | null {
   if (!Array.isArray(raw)) return null;
   const points: AnnotationPoint[] = [];
@@ -116,7 +129,8 @@ function parsePoints(raw: unknown): AnnotationPoint[] | null {
     const time = typeof point.time === "number" && Number.isFinite(point.time) && point.time >= 0 ? point.time : NaN;
     const fyRaw = typeof point.fy === "number" && Number.isFinite(point.fy) ? point.fy : NaN;
     if (!Number.isFinite(time) || !Number.isFinite(fyRaw)) continue;
-    points.push({ time, fy: Math.max(0, Math.min(1, fyRaw)) });
+    const anchor = parseAnchor(point.anchor);
+    points.push({ time, fy: Math.max(0, Math.min(1, fyRaw)), ...(anchor ? { anchor } : {}) });
     if (points.length >= 600) break;
   }
   return points.length >= 2 ? points : null;
@@ -153,10 +167,20 @@ export function parseAnnotationState(raw: string | null): AnnotationState {
       if (Number.isFinite(rawY0) && Number.isFinite(rawY1)) {
         const y0 = Math.max(0, Math.min(1, Math.min(rawY0, rawY1)));
         const y1 = Math.max(0, Math.min(1, Math.max(rawY0, rawY1)));
-        if (y1 > y0) box = { y0, y1 };
+        if (y1 > y0) {
+          const topAnchor = parseAnchor(rawBox.topAnchor);
+          const bottomAnchor = parseAnchor(rawBox.bottomAnchor);
+          box = {
+            y0,
+            y1,
+            ...(topAnchor ? { topAnchor } : {}),
+            ...(bottomAnchor ? { bottomAnchor } : {}),
+          };
+        }
       }
     }
     const points = parsePoints(item.points);
+    const labelAnchor = parseAnchor(item.labelAnchor);
     const labelFyRaw =
       typeof item.labelFy === "number" && Number.isFinite(item.labelFy)
         ? Math.max(0, Math.min(1, item.labelFy))
@@ -190,6 +214,7 @@ export function parseAnnotationState(raw: string | null): AnnotationState {
       time,
       endTime,
       labelFy: shape === "text" ? labelFyRaw : null,
+      ...(shape === "text" && labelAnchor ? { labelAnchor } : {}),
       box: shape === "rect" || shape === "ellipse" ? box : null,
       points: shape === "arrow" || shape === "pen" ? points : null,
       color,
@@ -224,13 +249,22 @@ export interface AnnotationHitInput {
   state: AnnotationState;
   x0: number;
   x1: number;
+  voltToY?: (channel: number, value: number, plotHeight: number) => number;
 }
 
 export function hitTestAnnotation(input: AnnotationHitInput): WaveAnnotation | null {
-  const { x, y, plotWidth, plotHeight, state, x0, x1 } = input;
+  const { x, y, plotWidth, plotHeight, state, x0, x1, voltToY } = input;
   const span = x1 - x0;
   if (!(span > 0) || !(plotWidth > 0) || !(plotHeight > 0) || !state.items.length) return null;
   const xOf = (time: number) => ((time - x0) / span) * plotWidth;
+  const yOfAnchor = (
+    anchor: { channel: number; value: number } | null | undefined,
+    fallbackY: number,
+  ): number => {
+    if (!anchor || !voltToY) return fallbackY;
+    const mapped = voltToY(anchor.channel, anchor.value, plotHeight);
+    return Number.isFinite(mapped) ? mapped : fallbackY;
+  };
   let best: WaveAnnotation | null = null;
   let bestDistance = Infinity;
   for (const annotation of state.items) {
@@ -244,7 +278,10 @@ export function hitTestAnnotation(input: AnnotationHitInput): WaveAnnotation | n
     if (annotation.shape === "arrow" || annotation.shape === "pen") {
       const points = annotation.points;
       if (!points || points.length < 2) continue;
-      const px = points.map((point) => ({ x: xOf(point.time), y: point.fy * plotHeight }));
+      const px = points.map((point) => ({
+        x: xOf(point.time),
+        y: yOfAnchor(point.anchor, point.fy * plotHeight),
+      }));
       const limit = annotation.shape === "arrow" ? 1 : px.length - 1;
       for (let i = 0; i < limit; i++) {
         const a = px[i];
@@ -253,15 +290,27 @@ export function hitTestAnnotation(input: AnnotationHitInput): WaveAnnotation | n
       }
     } else if (annotation.shape === "rect" && annotation.box) {
       if (right < -8 || left > plotWidth + 8) continue;
-      const top = annotation.box.y0 * plotHeight;
-      const bottom = annotation.box.y1 * plotHeight;
+      const top = Math.min(
+        yOfAnchor(annotation.box.topAnchor, annotation.box.y0 * plotHeight),
+        yOfAnchor(annotation.box.bottomAnchor, annotation.box.y1 * plotHeight),
+      );
+      const bottom = Math.max(
+        yOfAnchor(annotation.box.topAnchor, annotation.box.y0 * plotHeight),
+        yOfAnchor(annotation.box.bottomAnchor, annotation.box.y1 * plotHeight),
+      );
       const dx = x < left ? left - x : x > right ? x - right : 0;
       const dy = y < top ? top - y : y > bottom ? y - bottom : 0;
       distance = Math.max(dx, dy);
     } else if (annotation.shape === "ellipse" && annotation.box) {
       if (right < -8 || left > plotWidth + 8) continue;
-      const top = annotation.box.y0 * plotHeight;
-      const bottom = annotation.box.y1 * plotHeight;
+      const top = Math.min(
+        yOfAnchor(annotation.box.topAnchor, annotation.box.y0 * plotHeight),
+        yOfAnchor(annotation.box.bottomAnchor, annotation.box.y1 * plotHeight),
+      );
+      const bottom = Math.max(
+        yOfAnchor(annotation.box.topAnchor, annotation.box.y0 * plotHeight),
+        yOfAnchor(annotation.box.bottomAnchor, annotation.box.y1 * plotHeight),
+      );
       const cx = (left + right) / 2;
       const cy = (top + bottom) / 2;
       const rx = Math.max(0.5, (right - left) / 2);

@@ -1,4 +1,5 @@
 import type {
+  AnnotationAnchor,
   AnnotationBox,
   AnnotationPoint,
   AnnotationShape,
@@ -14,6 +15,7 @@ export interface AnnotationDraft {
   timeText: string;
   endText: string;
   labelFy: number | null;
+  labelAnchor: AnnotationAnchor | null;
   color: string;
   box: AnnotationBox | null;
   points: AnnotationPoint[] | null;
@@ -25,6 +27,7 @@ export interface AnnotationDraftData {
   time: number;
   endTime: number | null;
   labelFy: number | null;
+  labelAnchor: AnnotationAnchor | null;
   color: string;
   box: AnnotationBox | null;
   points: AnnotationPoint[] | null;
@@ -55,6 +58,7 @@ export function createPointDraft(
   time: number,
   endTime: number | null,
   labelFy: number | null,
+  labelAnchor: AnnotationAnchor | null,
   color: string,
 ): AnnotationDraft {
   return {
@@ -64,6 +68,7 @@ export function createPointDraft(
     timeText: formatAnnotationTimeInput(time),
     endText: endTime !== null ? formatAnnotationTimeInput(endTime) : "",
     labelFy,
+    labelAnchor,
     color,
     box: null,
     points: null,
@@ -78,6 +83,7 @@ export function createShapeDraft(source: AnnotationShapeDraft, color: string): A
     timeText: formatAnnotationTimeInput(source.time),
     endText: source.endTime !== null ? formatAnnotationTimeInput(source.endTime) : "",
     labelFy: null,
+    labelAnchor: null,
     color,
     box: source.box,
     points: source.points,
@@ -92,6 +98,7 @@ export function draftFromAnnotation(item: WaveAnnotation): AnnotationDraft {
     timeText: formatAnnotationTimeInput(item.time),
     endText: item.endTime !== null ? formatAnnotationTimeInput(item.endTime) : "",
     labelFy: item.labelFy,
+    labelAnchor: item.labelAnchor ?? null,
     color: item.color,
     box: item.box,
     points: item.points,
@@ -147,6 +154,7 @@ export function validateAnnotationDraft(draft: AnnotationDraft, span: number | n
       time,
       endTime,
       labelFy: draft.shape === "text" ? draft.labelFy : null,
+      labelAnchor: draft.shape === "text" ? draft.labelAnchor : null,
       color: draft.color,
       box: meta.hasBox ? draft.box : null,
       points: meta.hasPoints ? draft.points : null,

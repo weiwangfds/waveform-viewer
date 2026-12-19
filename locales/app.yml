@@ -765,6 +765,12 @@ scope.annotationRightClick:
 scope.annotationEmpty:
   en: "Right-click the waveform to choose text, rectangle, ellipse, range, arrow or pen annotation tools."
   zh-CN: "右键波形选择文字、矩形、椭圆、区间、箭头或画笔标注工具。"
+scope.jumpAnnotation:
+  en: "Jump to annotation"
+  zh-CN: "跳转到标注位置"
+scope.jumpAnnotationLabel:
+  en: "Jump to annotation %{name}"
+  zh-CN: "跳转到标注 %{name}"
 scope.editAnnotationLabel:
   en: "Edit annotation %{name}"
   zh-CN: "编辑标注 %{name}"

@@ -21,7 +21,8 @@ export type IconName =
   | "tag"
   | "trash"
   | "refresh"
-  | "popout";
+  | "popout"
+  | "locate";
 
 export interface IconProps {
   name: IconName;
@@ -265,6 +266,19 @@ export function Icon(props: IconProps) {
             cx.lineTo(12.2, 5.4);
             cx.lineTo(9.2, 5.7);
             stroke();
+            break;
+          }
+          case "locate": {
+            cx.beginPath();
+            cx.arc(8, 8, 4.2, 0, Math.PI * 2);
+            stroke();
+            cx.beginPath();
+            cx.arc(8, 8, 1.2, 0, Math.PI * 2);
+            cx.fill();
+            line(8, 1.4, 8, 4.2);
+            line(8, 11.8, 8, 14.6);
+            line(1.4, 8, 4.2, 8);
+            line(11.8, 8, 14.6, 8);
             break;
           }
         }
