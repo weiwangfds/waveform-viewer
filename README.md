@@ -136,7 +136,7 @@ nsh.json                        app metadata and dependencies
 
 ## Releases
 
-Pushing a tag like `v1.0.0` (or running the **Build and Release** workflow manually) builds packaging artifacts on macOS, Linux and Windows and publishes them to a GitHub Release.
+Pushing a tag like `v1.0.0` (or running the **Build and Release** workflow manually with a tag) builds packaging artifacts on macOS, Linux and Windows and publishes them to a GitHub Release. Running that workflow manually with an **empty tag** builds and uploads the macOS/Linux/Windows desktop package artifacts without creating a release.
 
 ```sh
 git tag v1.0.0

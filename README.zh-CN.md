@@ -136,7 +136,7 @@ nsh.json                        应用元数据与依赖
 
 ## 发布
 
-推送类似 `v1.0.0` 的 tag（或手动运行 **Build and Release** workflow）会在 macOS、Linux 和 Windows 上构建安装包，并发布到 GitHub Release。
+推送类似 `v1.0.0` 的 tag（或带 tag 手动运行 **Build and Release** workflow）会在 macOS、Linux 和 Windows 上构建安装包，并发布到 GitHub Release。手动运行该 workflow 时 `tag` 留空，只会构建并上传 macOS/Linux/Windows 桌面端安装包 artifact，不会创建 Release。
 
 ```sh
 git tag v1.0.0
