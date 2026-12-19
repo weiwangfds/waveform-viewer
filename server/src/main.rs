@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
-use axum::extract::{Multipart, Path as AxumPath, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -792,6 +792,7 @@ async fn main() {
         .route("/files/{name}/sample", post(sample_file))
         .route("/files/{name}/extent", post(extent_file))
         .route("/files/{name}", put(rename_file).delete(delete_file))
+        .layer(DefaultBodyLimit::disable())
         .with_state(state.clone());
 
     let static_service = ServeDir::new(&web_dir)
