@@ -1,5 +1,5 @@
 import { Canvas, computed, effect, pixelRatio, Scroll, signal, Text, token, View, type Accessor, type GestureResponderEvent, type Signal, type ViewRef, type WheelEvent } from "nsh";
-import { Menu, Window, type MenuItem } from "nsh/desktop";
+import { Window, type MenuItem } from "nsh/desktop";
 import { isDark, resolveTheme } from "nsh-o11y";
 import {
   CHANNELS,
@@ -68,6 +68,7 @@ import { HistogramPanel } from "./HistogramPanel";
 import { MathPanel, type ReferenceFile } from "./MathPanel";
 import { defaultChannelName } from "./i18n";
 import { AnnotationPanel } from "./AnnotationPanel";
+import { openContextMenu } from "./ui/ContextMenu";
 
 const FILL = { position: "absolute" as const, left: 0, top: 0, right: 0, bottom: 0 };
 
@@ -475,7 +476,7 @@ export function ScopeChart(props: ScopeChartProps) {
       { type: "separator" },
       { label: t("scope.menu.clearMarkers"), onSelect: () => props.measurement.set(emptyMeasureState()) },
     );
-    void Menu.popup(items, at).catch(() => {});
+    openContextMenu(items, at);
   };
 
   const hitTestAt = (x: number, y: number): PlotHit | null => {
@@ -507,7 +508,7 @@ export function ScopeChart(props: ScopeChartProps) {
       hoverHit.set(null);
       return true;
     }
-    if (props.boxZoom() || e.modifiers.shift) {
+    if (props.boxZoom() || e.modifiers?.shift === true) {
       if (!(plotWidth > 0) || !(plotHeight > 0)) return false;
       const x = Math.min(plotWidth, Math.max(0, e.locationX));
       const y = Math.min(plotHeight, Math.max(0, e.locationY));
@@ -1318,7 +1319,10 @@ export function ScopeChart(props: ScopeChartProps) {
             style={{ ...FILL, cursor: plotCursor() }}
             onWheel={(e) => handleWheel(e)}
             onPinch={(e) => handlePinch(e.delta, e.position.x)}
-            onMouseMove={(e) => updateCursor(e.position.x, e.position.y)}
+            onMouseMove={(e) => {
+              if (drag) return;
+              updateCursor(e.position.x, e.position.y);
+            }}
             onMouseLeave={() => {
               cursorFrac.set(null);
               hoverHit.set(null);

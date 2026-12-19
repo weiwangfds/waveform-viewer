@@ -1,10 +1,11 @@
 import { colorScheme, computed, createMotion, effect, LayoutAnimation, motions, signal, Storage, Text, token, View } from "nsh";
 import { Input } from "nsh/base";
-import { Menu, type MenuItem } from "nsh/desktop";
+import type { MenuItem } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { AnnotationEditor } from "./AnnotationEditor";
 import { ThemeToggle } from "./appearance";
 import { ScopeChart } from "./ScopeChart";
+import { ContextMenuHost, openContextMenu } from "./ui/ContextMenu";
 import { LanguageToggle, defaultChannelName, localizeChannelName } from "./i18n";
 import { Hint, Icon } from "./ui/Icon";
 import {
@@ -461,7 +462,7 @@ export function WaveformViewer(props: {
       if (items.length) items.push({ type: "separator" });
       items.push({ label: t("viewer.unmerge"), onSelect: () => splitChannel(index) });
     }
-    if (items.length) void Menu.popup(items, at).catch(() => {});
+    if (items.length) openContextMenu(items, at);
   };
 
   return (
@@ -1211,6 +1212,7 @@ export function WaveformViewer(props: {
             onReferenceChange={updateReference}
           />
         </If>
+        <ContextMenuHost />
       </View>
     </View>
   );
