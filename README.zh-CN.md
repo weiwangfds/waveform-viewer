@@ -87,6 +87,8 @@ GitHub Actions 中始终使用官方 `rust:1.98-bookworm` 和 `debian:bookworm-s
 
 浏览器访问 `http://localhost:8080`，上传 CSV 后可使用波形查看、自动测量、FFT、事件触发搜索、直方图、数学通道和参考波形等功能。数据和缓存保存在 `/data` 卷中。
 
+上传采用浏览器分片、断点续传，并分别显示上传进度与解析进度。后端配置在 `config/web.toml`（或用 `WAVEFORM_CONFIG` 指定）：`WAVEFORM_DATA_DIR`、`WAVEFORM_UPLOAD_DIR`、`WAVEFORM_CHUNK_SIZE`、`WAVEFORM_MAX_UPLOAD_BYTES`、`WAVEFORM_MAX_CONCURRENT_UPLOADS`、`WAVEFORM_MAX_CONCURRENT_CONVERSIONS`、`WAVEFORM_MAX_CONCURRENT_QUERIES`。默认限制并发分片写入、解析转换和查询任务，避免多用户同时上传/缩放拖垮后端；`max_upload_bytes = 0` 表示不限制大小。
+
 **Build Web Docker Image** 工作流（`.github/workflows/web-docker.yml`）会构建镜像、推送到 `ghcr.io/<owner>/waveform-viewer-web`，并上传压缩镜像包 `waveform-viewer-web-image.tar.gz` 作为 Actions artifact。下载后加载：
 
 ```sh

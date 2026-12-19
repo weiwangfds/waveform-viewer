@@ -32,7 +32,7 @@ export interface BuildTask {
   destPath: string;
   size: number;
   uploadedAt: number;
-  status: "queued" | "converting" | "error";
+  status: "queued" | "uploading" | "converting" | "error";
   progress: number;
   error: string | null;
 }
@@ -407,7 +407,9 @@ export function WaveLibrary(props: WaveLibraryProps) {
                         ? t("library.parseFailed", { error: task.error ?? t("library.unknownError") })
                         : task.status === "queued"
                           ? t("library.waiting")
-                          : t("library.building", { percent });
+                          : task.status === "uploading"
+                            ? t("library.uploading", { percent })
+                            : t("library.building", { percent });
                     return (
                       <View
                         testID={`wave-building-${task.name}`}
@@ -457,7 +459,9 @@ export function WaveLibrary(props: WaveLibraryProps) {
                                 ? t("library.failed")
                                 : task.status === "queued"
                                   ? t("library.queued")
-                                  : `${percent}%`}
+                                  : task.status === "uploading"
+                                    ? t("library.uploadingShort", { percent })
+                                    : `${percent}%`}
                             </Text>
                           </View>
                           <Text

@@ -7,6 +7,9 @@
   "theme": "theme.json",
   "appearance": "system",
   "locales": ["zh-CN", "en"],
+  "web": {
+    "host": "./web-host.js"
+  },
   "dependencies": {
     "waveform-viewer-native": {
       "path": "ext/waveform-viewer-native"
@@ -16,6 +19,7 @@
   "capabilities": {
     "homeDir": true,
     "picker": true,
+    "host": ["waveform.*"],
     "network": {
       "hosts": ["*"]
     },

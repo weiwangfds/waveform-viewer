@@ -64,6 +64,98 @@ function putOldest<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void 
   }
 }
 
+type TraceEntry = { trace: string; opts: number[] };
+type TraceRequest = { channel: number; options: number[]; key: string };
+
+const TRACE_DEBOUNCE_MS = 60;
+
+function formatPathCoord(value: number): string {
+  const rounded = Math.round(value * 100) / 100;
+  return Object.is(rounded, -0) ? "0" : String(rounded);
+}
+
+/**
+ * Re-projects an already-fetched screen-space trace path onto a new viewport
+ * while the exact trace request is in flight (stale-while-revalidate). This is
+ * what keeps zoom/pan continuous instead of blinking the waveform out.
+ */
+export function transformTracePath(trace: string, from: number[], to: number[]): string {
+  if (!trace || from.length < 8 || to.length < 8) return "";
+  const [ox0, ox1, oy0, oy1, oleft, otop, owidth, oheight] = from;
+  const [nx0, nx1, ny0, ny1, nleft, ntop, nwidth, nheight] = to;
+  if (
+    ![
+      ox0, ox1, oy0, oy1, oleft, otop, owidth, oheight,
+      nx0, nx1, ny0, ny1, nleft, ntop, nwidth, nheight,
+    ].every(Number.isFinite) ||
+    !(ox1 > ox0) || !(nx1 > nx0) ||
+    !(owidth > 0) || !(oheight > 0) || !(nwidth > 0) || !(nheight > 0)
+  ) {
+    return "";
+  }
+  const oldSpan = ox1 - ox0;
+  const newSpan = nx1 - nx0;
+  const sx = (oldSpan * nwidth) / (owidth * newSpan);
+  const tx = nleft + ((ox0 - nx0) * nwidth) / newSpan - oleft * sx;
+  let sy = 1;
+  let ty = ntop - otop + (nheight - oheight) / 2;
+  const oldYSpan = oy1 - oy0;
+  const newYSpan = ny1 - ny0;
+  if (Math.abs(oldYSpan) > 1e-12 && Math.abs(newYSpan) > 1e-12) {
+    sy = (oldYSpan * nheight) / (oheight * newYSpan);
+    ty = ntop + nheight - ((oy0 - ny0) * nheight) / newYSpan - (otop + oheight) * sy;
+  }
+  if (Math.abs(sx - 1) < 1e-9 && Math.abs(tx) < 1e-9 && Math.abs(sy - 1) < 1e-9 && Math.abs(ty) < 1e-9) {
+    return trace;
+  }
+  let out = "";
+  let index = 0;
+  const length = trace.length;
+  const skipSpace = () => {
+    while (index < length && trace.charCodeAt(index) <= 32) index += 1;
+  };
+  const readNumber = (): number => {
+    skipSpace();
+    const start = index;
+    while (index < length) {
+      const code = trace.charCodeAt(index);
+      if (
+        (code >= 48 && code <= 57) ||
+        code === 45 || code === 43 || code === 46 || code === 101 || code === 69
+      ) {
+        index += 1;
+      } else {
+        break;
+      }
+    }
+    return Number(trace.slice(start, index));
+  };
+  while (index < length) {
+    const cmd = trace[index];
+    if (cmd === "M" || cmd === "L") {
+      index += 1;
+      const x = readNumber();
+      const y = readNumber();
+      if (!Number.isFinite(x) || !Number.isFinite(y)) {
+        if (index < length) index += 1;
+        continue;
+      }
+      out += `${cmd}${formatPathCoord(x * sx + tx)} ${formatPathCoord(y * sy + ty)}`;
+    } else if (cmd === "V") {
+      index += 1;
+      const y = readNumber();
+      if (!Number.isFinite(y)) {
+        if (index < length) index += 1;
+        continue;
+      }
+      out += `V${formatPathCoord(y * sy + ty)}`;
+    } else {
+      index += 1;
+    }
+  }
+  return out;
+}
+
 class WebWaveEngine implements WaveEngine {
   private readonly id: string;
   private readonly apiBase: string;
@@ -75,8 +167,11 @@ class WebWaveEngine implements WaveEngine {
   private referenceConfig: ReferenceConfig;
   private configVersion = 0;
   private disposed = false;
-  private readonly traceCache = new Map<string, string>();
-  private readonly tracePending = new Set<string>();
+  private readonly traceCache = new Map<string, TraceEntry>();
+  private readonly traceLatest = new Map<string, TraceEntry>();
+  private readonly traceDesired = new Map<string, TraceRequest>();
+  private readonly traceTimers = new Map<string, number>();
+  private readonly traceBusy = new Set<string>();
   private readonly valuesCache = new Map<string, number[]>();
   private readonly valuesPending = new Set<string>();
   private readonly sampleCache = new Map<string, number>();
@@ -231,27 +326,69 @@ class WebWaveEngine implements WaveEngine {
   trace(channel: number, options: number[]): string {
     const key = `${channel}|${options.join(",")}|${this.configKey()}`;
     const cached = this.traceCache.get(key);
-    if (cached !== undefined) return cached;
-    if (!this.disposed && !this.tracePending.has(key)) {
-      this.tracePending.add(key);
-      void postJson<{ trace: string }>(this.url("trace"), {
-        channel,
-        opts: options,
-        ...this.configPayload(),
-      })
-        .then((response) => {
-          if (this.disposed) return;
-          putOldest(this.traceCache, key, response.trace, TRACE_CACHE_LIMIT);
-          this.bump();
-        })
-        .catch(() => {
-          if (this.disposed) return;
-          putOldest(this.traceCache, key, "", TRACE_CACHE_LIMIT);
-          this.bump();
-        })
-        .finally(() => this.tracePending.delete(key));
+    if (cached !== undefined) return cached.trace;
+    const group = `${channel}|${this.configKey()}`;
+    const fallback = this.traceLatest.get(group);
+    if (this.disposed) return fallback ? transformTracePath(fallback.trace, fallback.opts, options) : "";
+    const previousDesired = this.traceDesired.get(group);
+    if (!previousDesired || previousDesired.key !== key) {
+      this.traceDesired.set(group, { channel, options: options.slice(), key });
+      const existingTimer = this.traceTimers.get(group);
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer);
+        this.traceTimers.delete(group);
+      }
+      if (!fallback) {
+        // First trace after opening: fetch immediately instead of waiting.
+        this.flushTrace(group);
+      } else if (!this.traceBusy.has(group)) {
+        // While the user keeps zooming, only the last view is fetched; the
+        // previous trace is re-projected synchronously on every frame.
+        const timer = setTimeout(() => {
+          this.traceTimers.delete(group);
+          this.flushTrace(group);
+        }, TRACE_DEBOUNCE_MS);
+        this.traceTimers.set(group, timer);
+      }
     }
-    return "";
+    return fallback ? transformTracePath(fallback.trace, fallback.opts, options) : "";
+  }
+
+  private flushTrace(group: string): void {
+    if (this.disposed || this.traceBusy.has(group)) return;
+    const desired = this.traceDesired.get(group);
+    if (!desired) return;
+    this.traceDesired.delete(group);
+    if (this.traceCache.has(desired.key)) return;
+    this.traceBusy.add(group);
+    const version = this.configVersion;
+    void postJson<{ trace: string }>(this.url("trace"), {
+      channel: desired.channel,
+      opts: desired.options,
+      ...this.configPayload(),
+    })
+      .then((response) => {
+        if (this.disposed || version !== this.configVersion) return;
+        const entry: TraceEntry = { trace: response.trace, opts: desired.options };
+        putOldest(this.traceCache, desired.key, entry, TRACE_CACHE_LIMIT);
+        putOldest(this.traceLatest, group, entry, 64);
+        this.bump();
+      })
+      .catch(() => {
+        // Keep the last trace on transient network failures; the next draw or
+        // zoom retries without flashing an empty canvas.
+      })
+      .finally(() => {
+        this.traceBusy.delete(group);
+        if (this.disposed || version !== this.configVersion) return;
+        if (this.traceDesired.has(group) && !this.traceTimers.has(group)) {
+          const timer = setTimeout(() => {
+            this.traceTimers.delete(group);
+            this.flushTrace(group);
+          }, 20);
+          this.traceTimers.set(group, timer);
+        }
+      });
   }
 
   async stats(channels: number[], x0: number, x1: number): Promise<number[]> {
@@ -330,6 +467,10 @@ class WebWaveEngine implements WaveEngine {
   }
 
   private clearSyncCaches(): void {
+    for (const timer of this.traceTimers.values()) clearTimeout(timer);
+    this.traceTimers.clear();
+    this.traceDesired.clear();
+    this.traceLatest.clear();
     this.traceCache.clear();
     this.valuesCache.clear();
     this.sampleCache.clear();
@@ -339,7 +480,6 @@ class WebWaveEngine implements WaveEngine {
   dispose(): void {
     this.disposed = true;
     this.clearSyncCaches();
-    this.tracePending.clear();
     this.valuesPending.clear();
     this.samplePending.clear();
     this.extentPending.clear();
@@ -407,6 +547,79 @@ export async function fetchWebProgress(
     throw new Error(errorFromBody(text, response.status));
   }
   return (await response.json()) as { status: string; progress: number; error: string | null };
+}
+
+export interface WebUploadConfig {
+  chunkSize: number;
+  maxUploadBytes: number;
+}
+
+export async function fetchWebConfig(apiBase = "/api"): Promise<WebUploadConfig> {
+  const base = apiBase.replace(/\/+$/, "");
+  const response = await fetch(`${base}/config`);
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(errorFromBody(text, response.status));
+  }
+  const payload = (await response.json()) as Partial<WebUploadConfig>;
+  return {
+    chunkSize:
+      typeof payload.chunkSize === "number" && payload.chunkSize > 0
+        ? payload.chunkSize
+        : 8 * 1024 * 1024,
+    maxUploadBytes:
+      typeof payload.maxUploadBytes === "number" && payload.maxUploadBytes > 0
+        ? payload.maxUploadBytes
+        : 0,
+  };
+}
+
+export interface WebUploadInit {
+  uploadId: string;
+  name: string;
+  size: number;
+  chunkSize: number;
+  totalChunks: number;
+  uploaded: number[];
+}
+
+export async function initWebUpload(
+  apiBase: string,
+  name: string,
+  size: number,
+  lastModified: number,
+): Promise<WebUploadInit> {
+  const base = apiBase.replace(/\/+$/, "");
+  const response = await fetch(`${base}/uploads/init`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, size, lastModified }),
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(errorFromBody(text, response.status));
+  }
+  return (await response.json()) as WebUploadInit;
+}
+
+export async function completeWebUpload(
+  apiBase: string,
+  uploadId: string,
+): Promise<{ name: string; size: number; status: string }> {
+  const base = apiBase.replace(/\/+$/, "");
+  const response = await fetch(`${base}/uploads/${encodeURIComponent(uploadId)}/complete`, {
+    method: "POST",
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(errorFromBody(text, response.status));
+  }
+  return (await response.json()) as { name: string; size: number; status: string };
+}
+
+export async function cancelWebUpload(apiBase: string, uploadId: string): Promise<void> {
+  const base = apiBase.replace(/\/+$/, "");
+  await fetch(`${base}/uploads/${encodeURIComponent(uploadId)}`, { method: "DELETE" }).catch(() => {});
 }
 
 export async function renameWebFile(apiBase: string, name: string, nextName: string): Promise<void> {

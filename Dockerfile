@@ -40,7 +40,7 @@ RUN set -eux; \
 
 WORKDIR /src
 
-COPY nsh.json nsh.lock icon.svg theme.json tsconfig.json AppWeb.tsx ./
+COPY nsh.json nsh.lock icon.svg theme.json tsconfig.json AppWeb.tsx web-host.js ./
 COPY locales ./locales
 COPY src ./src
 COPY ext ./ext
@@ -76,8 +76,10 @@ RUN if [ "${APT_MIRROR}" != "deb.debian.org" ]; then sed -i "s|deb.debian.org|${
 
 COPY --from=server-builder /src/server/target/release/waveform-viewer-web /app/waveform-viewer-web
 COPY --from=web-builder /web-out/waveform-viewer/. /app/web/
+COPY config /app/config
 
 ENV WAVEFORM_DATA_DIR=/data \
+    WAVEFORM_UPLOAD_DIR=/data/uploads \
     WEB_DIST_DIR=/app/web \
     WAVEFORM_BIND=0.0.0.0:8080
 

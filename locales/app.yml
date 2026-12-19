@@ -156,6 +156,12 @@ library.waiting:
 library.building:
   en: "Building %{percent}% · Available when complete"
   zh-CN: "正在解析构建 %{percent}% · 完成后可打开"
+library.uploading:
+  en: "Uploading %{percent}% · Resumable, then parsing"
+  zh-CN: "正在上传 %{percent}% · 支持断点续传，上传后解析"
+library.uploadingShort:
+  en: "Uploading %{percent}%"
+  zh-CN: "上传中 %{percent}%"
 library.failed:
   en: "Failed"
   zh-CN: "失败"

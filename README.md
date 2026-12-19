@@ -87,6 +87,8 @@ GitHub Actions always builds with the official `rust:1.98-bookworm` and `debian:
 
 Open `http://localhost:8080`. Upload CSV captures in the browser, then use the same viewer, measurements, FFT, trigger search, histogram, math channels and reference waveform features. Data and caches are stored in the `/data` volume.
 
+Uploads are chunked from the browser, resumable after interruption/reload, and show separate upload and parsing progress. Server settings live in `config/web.toml` (or `WAVEFORM_CONFIG`): `WAVEFORM_DATA_DIR`, `WAVEFORM_UPLOAD_DIR`, `WAVEFORM_CHUNK_SIZE`, `WAVEFORM_MAX_UPLOAD_BYTES`, `WAVEFORM_MAX_CONCURRENT_UPLOADS`, `WAVEFORM_MAX_CONCURRENT_CONVERSIONS`, `WAVEFORM_MAX_CONCURRENT_QUERIES`. Defaults bound concurrent chunk writes, conversions and queries so multiple users cannot exhaust the server; `max_upload_bytes = 0` means unlimited.
+
 The **Build Web Docker Image** workflow (`.github/workflows/web-docker.yml`) builds the image, pushes it to `ghcr.io/<owner>/waveform-viewer-web`, and uploads a compressed image package (`waveform-viewer-web-image.tar.gz`) as an Actions artifact. Load it with:
 
 ```sh
