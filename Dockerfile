@@ -54,8 +54,8 @@ COPY locales ./locales
 COPY src ./src
 COPY ext ./ext
 
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,id=cargo-registry-web,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git-web,target=/usr/local/cargo/git \
     bash -c 'if [ -n "${CARGO_MIRROR}" ]; then printf "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nregistry = \"%s\"\n" "${CARGO_MIRROR}" > /usr/local/cargo/config.toml; fi; export PATH="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n "s/^host: //p")/bin:${PATH}"; nsh package --target web AppWeb.tsx --out /web-out'
 
 # ---- Rust HTTP backend ----
@@ -67,8 +67,8 @@ WORKDIR /src
 COPY server ./server
 COPY ext/waveform-viewer-native ./ext/waveform-viewer-native
 
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,id=cargo-registry-server,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git-server,target=/usr/local/cargo/git \
     bash -c 'if [ -n "${CARGO_MIRROR}" ]; then printf "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nregistry = \"%s\"\n" "${CARGO_MIRROR}" > /usr/local/cargo/config.toml; fi; cargo build --release --manifest-path server/Cargo.toml'
 
 # ---- Runtime image ----
