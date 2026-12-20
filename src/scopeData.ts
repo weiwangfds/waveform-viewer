@@ -201,7 +201,8 @@ const traceOptions = (o: {
   width: number;
   height: number;
   density?: number;
-}) => [o.x0, o.x1, o.y0, o.y1, o.left, o.top, o.width, o.height, o.density ?? 1];
+  smooth?: boolean;
+}) => [o.x0, o.x1, o.y0, o.y1, o.left, o.top, o.width, o.height, o.density ?? 1, o.smooth ? 1 : 0];
 
 // Compatibility view over the Rust-backed .wfm reader used by ScopeChart.
 export const store = {
@@ -276,6 +277,7 @@ export const store = {
       width: number;
       height: number;
       density?: number;
+      smooth?: boolean;
     },
   ): string {
     dataRevision();

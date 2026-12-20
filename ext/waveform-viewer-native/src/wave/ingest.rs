@@ -232,6 +232,240 @@ impl Drop for Cleanup {
     }
 }
 
+/// Shared streaming writer used by every importer (CSV and oscilloscope binary
+/// formats). It builds the chunked `.wfm` file and its M4 pyramid while keeping
+/// memory bounded to one chunk.
+pub(crate) struct WaveWriter {
+    out: BufWriter<File>,
+    current_offset: u64,
+    chunks: Vec<ChunkInfo>,
+    scratch: Option<ChunkScratch>,
+    pyramid: Option<PyramidBuilder>,
+    progress_key: String,
+    channel_count: usize,
+    ranges: Vec<(f64, f64)>,
+    invalid: u64,
+    rows: u64,
+    t0: Option<f64>,
+    span: f64,
+    first_times: [f64; 2],
+    source_size: u64,
+    source_mtime: u64,
+}
+
+impl WaveWriter {
+    pub(crate) fn new(
+        tmp_path: &Path,
+        tmp_base: &Path,
+        channel_count: usize,
+        source_size: u64,
+        source_mtime: u64,
+        progress_key: &str,
+    ) -> Result<Self, String> {
+        if channel_count == 0 || channel_count > MAX_CHANNELS {
+            return Err(format!(
+                "波形通道数 {channel_count} 超出支持范围 1..{MAX_CHANNELS}"
+            ));
+        }
+        let mut out_file =
+            File::create(tmp_path).map_err(|e| format!("创建临时波形文件失败：{e}"))?;
+        out_file
+            .write_all(&vec![0u8; HEADER_SIZE])
+            .map_err(|e| format!("写入波形文件头占位失败：{e}"))?;
+        Ok(Self {
+            out: BufWriter::with_capacity(1 << 20, out_file),
+            current_offset: HEADER_SIZE as u64,
+            chunks: Vec::new(),
+            scratch: Some(ChunkScratch::new(channel_count)),
+            pyramid: Some(PyramidBuilder::new(tmp_base, channel_count)),
+            progress_key: progress_key.to_owned(),
+            channel_count,
+            ranges: vec![(f64::INFINITY, f64::NEG_INFINITY); channel_count],
+            invalid: 0,
+            rows: 0,
+            t0: None,
+            span: 0.0,
+            first_times: [f64::NAN; 2],
+            source_size,
+            source_mtime,
+        })
+    }
+
+    pub(crate) fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    pub(crate) fn add_invalid(&mut self, count: u64) {
+        self.invalid = self.invalid.saturating_add(count);
+    }
+
+    pub(crate) fn set_progress(&self, progress: f64) {
+        if progress.is_finite() {
+            super::set_convert_progress(&self.progress_key, progress.clamp(0.0, 1.0));
+        }
+    }
+
+    /// Pushes one sample row. `time_us` is an absolute time in microseconds;
+    /// the first finite timestamp becomes t=0, matching the viewer's contract.
+    pub(crate) fn push_row(&mut self, time_us: f64, values: &[f32]) -> Result<(), String> {
+        if values.len() != self.channel_count {
+            return Err(format!(
+                "内部通道数不匹配：期望 {}，收到 {}",
+                self.channel_count,
+                values.len()
+            ));
+        }
+        let rel = if self.rows == 0 {
+            if time_us.is_finite() {
+                self.t0 = Some(time_us);
+                0.0
+            } else {
+                f64::NAN
+            }
+        } else {
+            match self.t0 {
+                Some(base) if time_us.is_finite() => time_us - base,
+                _ => f64::NAN,
+            }
+        };
+        if self.rows < 2 {
+            self.first_times[self.rows as usize] = rel;
+        }
+        if rel.is_finite() {
+            self.span = rel;
+        }
+        for (channel, &value) in values.iter().enumerate() {
+            if value.is_finite() {
+                let wide = f64::from(value);
+                if wide < self.ranges[channel].0 {
+                    self.ranges[channel].0 = wide;
+                }
+                if wide > self.ranges[channel].1 {
+                    self.ranges[channel].1 = wide;
+                }
+            }
+        }
+        self.pyramid
+            .as_mut()
+            .expect("wave writer pyramid initialized")
+            .push_sample(rel, values)?;
+        let scratch = self.scratch.as_mut().expect("wave writer scratch initialized");
+        scratch.times.push(rel);
+        for (channel, &value) in values.iter().enumerate() {
+            scratch.cols[channel].push(value);
+        }
+        self.rows += 1;
+        if scratch.times.len() == CHUNK_ROWS {
+            flush_chunk(
+                &mut self.out,
+                &mut self.current_offset,
+                scratch,
+                &mut self.chunks,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> Result<Header, String> {
+        if self.rows == 0 {
+            return Err("文件中没有有效数据行".into());
+        }
+        let mut scratch = self.scratch.take().expect("wave writer scratch initialized");
+        flush_chunk(
+            &mut self.out,
+            &mut self.current_offset,
+            &mut scratch,
+            &mut self.chunks,
+        )?;
+        let mut pyramid = self.pyramid.take().expect("wave writer pyramid initialized");
+        let level_count = pyramid.finish()?;
+        self.set_progress(0.9);
+        self.out
+            .flush()
+            .map_err(|e| format!("刷新波形文件失败：{e}"))?;
+        let raw_file = self
+            .out
+            .into_inner()
+            .map_err(|e| format!("关闭波形写入器失败：{}", e.error()))?;
+        let mut tail = BufWriter::with_capacity(1 << 20, raw_file);
+        let mut current_size = self.current_offset;
+        let mut level_offsets = [0u64; MAX_LEVELS];
+        let mut level_counts = [0u64; MAX_LEVELS];
+
+        for level in 0..level_count {
+            level_offsets[level] = current_size;
+            level_counts[level] = pyramid.written[level];
+            let level_file = File::open(&pyramid.paths[level])
+                .map_err(|e| format!("打开金字塔临时文件失败：{e}"))?;
+            let mut level_reader = BufReader::with_capacity(1 << 20, level_file);
+            let copied = io::copy(&mut level_reader, &mut tail)
+                .map_err(|e| format!("合并金字塔文件失败：{e}"))?;
+            current_size += copied;
+            let done = (level + 1) as f64 / level_count.max(1) as f64;
+            super::set_convert_progress(&self.progress_key, 0.9 + done * 0.08);
+        }
+
+        let chunk_index_offset = current_size;
+        let mut index_buf = vec![0u8; self.chunks.len() * CHUNK_INDEX_ENTRY];
+        for (i, chunk) in self.chunks.iter().enumerate() {
+            let at = i * CHUNK_INDEX_ENTRY;
+            put_u64(&mut index_buf, at, chunk.offset);
+            put_u32(&mut index_buf, at + 8, chunk.rows);
+            put_u32(&mut index_buf, at + 12, u32::from(chunk.clean_times));
+            put_f64(&mut index_buf, at + 16, chunk.first_time);
+            put_f64(&mut index_buf, at + 24, chunk.last_time);
+        }
+        tail.write_all(&index_buf)
+            .map_err(|e| format!("写入波形索引失败：{e}"))?;
+        current_size += (self.chunks.len() * CHUNK_INDEX_ENTRY) as u64;
+        let _ = current_size;
+        tail.flush()
+            .map_err(|e| format!("刷新波形文件失败：{e}"))?;
+        let mut final_file = tail
+            .into_inner()
+            .map_err(|e| format!("关闭波形写入器失败：{}", e.error()))?;
+
+        let step = if self.rows > 1
+            && self.first_times[0].is_finite()
+            && self.first_times[1].is_finite()
+        {
+            self.first_times[1] - self.first_times[0]
+        } else {
+            0.0
+        };
+        let mut header_ranges = [(f64::INFINITY, f64::NEG_INFINITY); MAX_CHANNELS];
+        for (c, range) in self.ranges.iter().enumerate().take(self.channel_count) {
+            header_ranges[c] = *range;
+        }
+        let header = Header {
+            channels: self.channel_count,
+            rows: self.rows,
+            invalid: self.invalid,
+            chunk_rows: CHUNK_ROWS as u64,
+            chunk_count: self.chunks.len() as u64,
+            chunk_index_offset,
+            pyramid_levels: level_count as u64,
+            span: self.span,
+            step,
+            ranges: header_ranges,
+            level_offsets,
+            level_counts,
+            source_size: self.source_size,
+            source_mtime: self.source_mtime,
+        };
+        final_file
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| format!("定位波形文件头失败：{e}"))?;
+        final_file
+            .write_all(&header.encode())
+            .map_err(|e| format!("写入波形文件头失败：{e}"))?;
+        final_file
+            .flush()
+            .map_err(|e| format!("刷新波形文件失败：{e}"))?;
+        Ok(header)
+    }
+}
+
 /// Parses a numeric CSV field like the old parser: plain decimal/exponent only;
 /// trailing junk returns NaN.
 pub(super) fn parse_number(bytes: &[u8]) -> f64 {
@@ -251,6 +485,12 @@ pub(super) fn parse_number(bytes: &[u8]) -> f64 {
         negative = bytes[i] == b'-';
         i += 1;
     }
+    // Semicolon-delimited European scope exports (notably Rohde & Schwarz)
+    // use a decimal comma. Accept one comma as the decimal separator when no
+    // dot is present; comma-delimited fields are already split before parsing.
+    let has_dot = bytes[i..j].contains(&b'.');
+    let comma_count = bytes[i..j].iter().filter(|&&b| b == b',').count();
+    let decimal_sep = if !has_dot && comma_count == 1 { b',' } else { b'.' };
     let mut mantissa = 0.0f64;
     let mut digits = 0usize;
     while i < j && bytes[i].is_ascii_digit() {
@@ -258,7 +498,7 @@ pub(super) fn parse_number(bytes: &[u8]) -> f64 {
         digits += 1;
         i += 1;
     }
-    if i < j && bytes[i] == b'.' {
+    if i < j && bytes[i] == decimal_sep {
         i += 1;
         let mut scale = 0.1f64;
         while i < j && bytes[i].is_ascii_digit() {
@@ -544,22 +784,38 @@ fn parse_unit(cell: &[u8]) -> Option<UnitKind> {
 }
 
 fn detect_delimiter(raw_lines: &[Vec<u8>]) -> Option<u8> {
-    let mut counts = [(b',', 0usize), (b';', 0usize), (b'\t', 0usize)];
+    // Count how many lines contain each delimiter first. This prevents decimal
+    // commas in semicolon-delimited European exports (e.g. Rohde & Schwarz)
+    // from outnumbering the actual semicolons.
+    let mut scores = [(b',', 0usize, 0usize), (b';', 0usize, 0usize), (b'\t', 0usize, 0usize)];
+    let mut lines_seen = 0usize;
     for line in raw_lines.iter().take(64) {
         if line.is_empty() {
             continue;
         }
-        for (byte, count) in counts.iter_mut() {
-            *count += line.iter().filter(|&&b| b == *byte).count();
+        lines_seen += 1;
+        for (byte, lines, count) in scores.iter_mut() {
+            let hits = line.iter().filter(|&&b| b == *byte).count();
+            if hits > 0 {
+                *lines += 1;
+                *count += hits;
+            }
         }
     }
-    let mut best: Option<(u8, usize)> = None;
-    for (byte, count) in counts {
-        if count > 0 && best.is_none_or(|(_, best_count)| count > best_count) {
-            best = Some((byte, count));
+    if lines_seen == 0 {
+        return None;
+    }
+    let mut best: Option<(u8, usize, usize)> = None;
+    for (byte, lines, count) in scores {
+        if count > 0
+            && best.is_none_or(|(_, best_lines, best_count)| {
+                (lines, count) > (best_lines, best_count)
+            })
+        {
+            best = Some((byte, lines, count));
         }
     }
-    best.map(|(byte, _)| byte)
+    best.map(|(byte, _, _)| byte)
 }
 
 struct Layout {
@@ -930,7 +1186,7 @@ fn open_text_reader(mut src: File, source_size: u64) -> Result<Box<dyn BufRead>,
     Ok(Box::new(BufReader::with_capacity(1 << 20, src)))
 }
 
-fn ingest_csv(
+pub(super) fn ingest_csv(
     src: File,
     tmp_path: &Path,
     tmp_base: &Path,
@@ -938,13 +1194,6 @@ fn ingest_csv(
     source_mtime: u64,
     progress_key: &str,
 ) -> Result<Header, String> {
-    let mut out_file = File::create(tmp_path).map_err(|e| format!("创建临时波形文件失败：{e}"))?;
-    out_file
-        .write_all(&vec![0u8; HEADER_SIZE])
-        .map_err(|e| format!("写入波形文件头占位失败：{e}"))?;
-    let mut out = BufWriter::with_capacity(1 << 20, out_file);
-    let mut current_offset = HEADER_SIZE as u64;
-
     let mut reader = open_text_reader(src, source_size)?;
 
     let mut raw_lines: Vec<Vec<u8>> = Vec::new();
@@ -985,18 +1234,16 @@ fn ingest_csv(
             mapping[column] = ColumnRole::Channel(channel);
         }
     }
-    let mut range_acc = vec![(f64::INFINITY, f64::NEG_INFINITY); channel_count];
+    let mut writer = WaveWriter::new(
+        tmp_path,
+        tmp_base,
+        channel_count,
+        source_size,
+        source_mtime,
+        progress_key,
+    )?;
     let mut values = vec![f32::NAN; channel_count];
-    let mut chunks: Vec<ChunkInfo> = Vec::new();
-    let mut scratch = Some(ChunkScratch::new(channel_count));
-    let mut pyramid = Some(PyramidBuilder::new(tmp_base, channel_count));
     let mut line = Vec::new();
-
-    let mut rows: u64 = 0;
-    let mut invalid: u64 = 0;
-    let mut t0: Option<f64> = None;
-    let mut span = 0.0f64;
-    let mut first_times = [f64::NAN; 2];
     let total_bytes = source_size.max(1);
     let mut read_bytes = prefix_offset as u64;
     let mut reported_bytes = 0u64;
@@ -1013,7 +1260,7 @@ fn ingest_csv(
         if read_bytes.saturating_sub(reported_bytes) >= 131_072 {
             reported_bytes = read_bytes;
             let progress = ((read_bytes as f64 / total_bytes as f64) * 0.9).min(0.9);
-            super::set_convert_progress(progress_key, progress);
+            writer.set_progress(progress);
         }
         while matches!(line.last(), Some(b'\n' | b'\r')) {
             line.pop();
@@ -1045,10 +1292,10 @@ fn ingest_csv(
                             if narrow.is_finite() {
                                 values[channel] = narrow;
                             } else {
-                                invalid += 1;
+                                writer.add_invalid(1);
                             }
                         } else {
-                            invalid += 1;
+                            writer.add_invalid(1);
                         }
                     }
                     ColumnRole::Ignore => {}
@@ -1058,138 +1305,12 @@ fn ingest_csv(
         }
         if layout.time_col.is_none() {
             if let Some(step_us) = layout.sample_interval_us {
-                time_us = rows as f64 * step_us;
+                time_us = writer.rows() as f64 * step_us;
             }
         }
-        let rel = if rows == 0 {
-            if time_us.is_finite() {
-                t0 = Some(time_us);
-                0.0
-            } else {
-                f64::NAN
-            }
-        } else {
-            match t0 {
-                Some(base) if time_us.is_finite() => time_us - base,
-                _ => f64::NAN,
-            }
-        };
-        if rows < 2 {
-            first_times[rows as usize] = rel;
-        }
-        if rel.is_finite() {
-            span = rel;
-        }
-        for c in 0..channel_count {
-            let v = values[c];
-            if v.is_finite() {
-                let wide = f64::from(v);
-                if wide < range_acc[c].0 {
-                    range_acc[c].0 = wide;
-                }
-                if wide > range_acc[c].1 {
-                    range_acc[c].1 = wide;
-                }
-            }
-        }
-        let pyramid = pyramid.as_mut().unwrap();
-        pyramid.push_sample(rel, &values)?;
-        let scratch = scratch.as_mut().unwrap();
-        scratch.times.push(rel);
-        for c in 0..channel_count {
-            scratch.cols[c].push(values[c]);
-        }
-        rows += 1;
-        if scratch.times.len() == CHUNK_ROWS {
-            flush_chunk(&mut out, &mut current_offset, scratch, &mut chunks)?;
-        }
+        writer.push_row(time_us, &values)?;
     }
-
-    if rows == 0 {
-        return Err("CSV 中没有有效数据行".into());
-    }
-    let ranges = range_acc;
-    let mut scratch = scratch.unwrap();
-    flush_chunk(&mut out, &mut current_offset, &mut scratch, &mut chunks)?;
-    let mut pyramid = pyramid.unwrap();
-    let level_count = pyramid.finish()?;
-    super::set_convert_progress(progress_key, 0.9);
-    out.flush().map_err(|e| format!("刷新波形文件失败：{e}"))?;
-    let raw_file = out
-        .into_inner()
-        .map_err(|e| format!("关闭波形写入器失败：{}", e.error()))?;
-    let mut tail = BufWriter::with_capacity(1 << 20, raw_file);
-    let mut current_size = current_offset;
-    let mut level_offsets = [0u64; MAX_LEVELS];
-    let mut level_counts = [0u64; MAX_LEVELS];
-
-    for level in 0..level_count {
-        level_offsets[level] = current_size;
-        level_counts[level] = pyramid.written[level];
-        let level_file = File::open(&pyramid.paths[level])
-            .map_err(|e| format!("打开金字塔临时文件失败：{e}"))?;
-        let mut level_reader = BufReader::with_capacity(1 << 20, level_file);
-        let copied = io::copy(&mut level_reader, &mut tail)
-            .map_err(|e| format!("合并金字塔文件失败：{e}"))?;
-        current_size += copied;
-        let done = (level + 1) as f64 / level_count.max(1) as f64;
-        super::set_convert_progress(progress_key, 0.9 + done * 0.08);
-    }
-
-    let chunk_index_offset = current_size;
-    let mut index_buf = vec![0u8; chunks.len() * CHUNK_INDEX_ENTRY];
-    for (i, chunk) in chunks.iter().enumerate() {
-        let at = i * CHUNK_INDEX_ENTRY;
-        put_u64(&mut index_buf, at, chunk.offset);
-        put_u32(&mut index_buf, at + 8, chunk.rows);
-        put_u32(&mut index_buf, at + 12, u32::from(chunk.clean_times));
-        put_f64(&mut index_buf, at + 16, chunk.first_time);
-        put_f64(&mut index_buf, at + 24, chunk.last_time);
-    }
-    tail.write_all(&index_buf)
-        .map_err(|e| format!("写入波形索引失败：{e}"))?;
-    current_size += (chunks.len() * CHUNK_INDEX_ENTRY) as u64;
-    let _ = current_size;
-    tail.flush().map_err(|e| format!("刷新波形文件失败：{e}"))?;
-    let mut final_file = tail
-        .into_inner()
-        .map_err(|e| format!("关闭波形写入器失败：{}", e.error()))?;
-
-    let step = if rows > 1 && first_times[0].is_finite() && first_times[1].is_finite() {
-        first_times[1] - first_times[0]
-    } else {
-        0.0
-    };
-    let mut header_ranges = [(f64::INFINITY, f64::NEG_INFINITY); MAX_CHANNELS];
-    for (c, range) in ranges.iter().enumerate().take(channel_count) {
-        header_ranges[c] = *range;
-    }
-    let header = Header {
-        channels: channel_count,
-        rows,
-        invalid,
-        chunk_rows: CHUNK_ROWS as u64,
-        chunk_count: chunks.len() as u64,
-        chunk_index_offset,
-        pyramid_levels: level_count as u64,
-        span,
-        step,
-        ranges: header_ranges,
-        level_offsets,
-        level_counts,
-        source_size,
-        source_mtime,
-    };
-    final_file
-        .seek(SeekFrom::Start(0))
-        .map_err(|e| format!("定位波形文件头失败：{e}"))?;
-    final_file
-        .write_all(&header.encode())
-        .map_err(|e| format!("写入波形文件头失败：{e}"))?;
-    final_file
-        .flush()
-        .map_err(|e| format!("刷新波形文件失败：{e}"))?;
-    Ok(header)
+    writer.finish()
 }
 
 fn source_stamp(source: &fs::Metadata) -> (u64, u64) {
@@ -1202,8 +1323,18 @@ fn source_stamp(source: &fs::Metadata) -> (u64, u64) {
     (source.len(), mtime)
 }
 
-pub fn convert_csv_file(source_path: &str, dest_path: &str) -> Result<Vec<f64>, String> {
-    let src_meta = fs::metadata(source_path).map_err(|e| format!("无法读取源 CSV：{e}"))?;
+/// Opens, validates, and converts one source into a temporary `.wfm`, then
+/// atomically renames it into place. The closure receives the already-open
+/// source file plus temporary destination paths and cache stamps.
+pub(crate) fn convert_source<F>(
+    source_path: &str,
+    dest_path: &str,
+    convert: F,
+) -> Result<Vec<f64>, String>
+where
+    F: FnOnce(&str, File, &Path, &Path, u64, u64, &str) -> Result<Header, String>,
+{
+    let src_meta = fs::metadata(source_path).map_err(|e| format!("无法读取源文件：{e}"))?;
     let (source_size, source_mtime) = source_stamp(&src_meta);
     if let Ok(existing) = super::format::open_wave(dest_path) {
         if existing.header.source_size == source_size
@@ -1213,7 +1344,7 @@ pub fn convert_csv_file(source_path: &str, dest_path: &str) -> Result<Vec<f64>, 
             return Ok(existing.header.meta_vec());
         }
     }
-    let src = File::open(source_path).map_err(|e| format!("无法读取源 CSV：{e}"))?;
+    let src = File::open(source_path).map_err(|e| format!("无法读取源文件：{e}"))?;
     let dest = Path::new(dest_path);
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1233,7 +1364,22 @@ pub fn convert_csv_file(source_path: &str, dest_path: &str) -> Result<Vec<f64>, 
         name.push(format!(".lvl{level}"));
         cleanup.0.push(PathBuf::from(name));
     }
-    let header = ingest_csv(src, &tmp_path, &tmp_path, source_size, source_mtime, dest_path)?;
+    let header = convert(
+        source_path,
+        src,
+        &tmp_path,
+        &tmp_path,
+        source_size,
+        source_mtime,
+        dest_path,
+    )?;
     fs::rename(&tmp_path, dest_path).map_err(|e| format!("保存波形文件失败：{e}"))?;
     Ok(header.meta_vec())
+}
+
+#[cfg(test)]
+pub fn convert_csv_file(source_path: &str, dest_path: &str) -> Result<Vec<f64>, String> {
+    convert_source(source_path, dest_path, |_source, src, tmp_path, tmp_base, size, mtime, key| {
+        ingest_csv(src, tmp_path, tmp_base, size, mtime, key)
+    })
 }

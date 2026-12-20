@@ -56,13 +56,18 @@ function pathParts(path: string): { dir: string; base: string; sep: string } {
 }
 
 export function waveCachePath(sourcePath: string): string {
-  if (sourcePath.toLowerCase().endsWith(".wfm")) return sourcePath;
+  // Idempotent for an existing cache path, but a source file that itself ends
+  // in `.wfm` (Tektronix/Yokogawa) still gets a distinct cache name, e.g.
+  // `scope.wfm` -> `.waveforms/scope.wfm.wfm`.
+  if (waveSourcePath(sourcePath) !== null) return sourcePath;
   const { dir, base, sep } = pathParts(sourcePath);
   return `${dir ? `${dir}${sep}` : ""}${WAVE_CACHE_DIR}${sep}${base}.wfm`;
 }
 
 export function waveDisplayPath(path: string): string {
-  return path.toLowerCase().endsWith(".wfm") ? path.slice(0, -4) : path;
+  return path.toLowerCase().endsWith(".wfm") && waveSourcePath(path) !== null
+    ? path.slice(0, -4)
+    : path;
 }
 
 export function waveSourcePath(path: string): string | null {

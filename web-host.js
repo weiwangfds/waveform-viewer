@@ -12,7 +12,7 @@ export function createHost(player) {
     new Promise((resolve) => {
       const input = document.createElement("input");
       input.type = "file";
-      input.accept = ".csv,.tsv,.txt,text/csv,text/plain,text/tab-separated-values";
+      input.accept = ".csv,.tsv,.txt,.isf,.wfm,.trc,.000,.bin,.hdr,.wvf";
       input.multiple = true;
       input.style.display = "none";
       let answered = false;

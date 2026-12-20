@@ -46,6 +46,7 @@ export const iconSegmentButtonStyle = {
 
 export const CHANNEL_NAMES_KEY = "channel-names";
 export const AUTO_RANGE_KEY = "auto-range";
+export const SMOOTH_KEY = "wave-smooth";
 
 export const LANE_TRANSITION = {
   duration: 220,

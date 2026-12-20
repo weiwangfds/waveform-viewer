@@ -3,7 +3,7 @@
 //! generated from these types into `.nsh/types/waveform-viewer-native.d.ts`.
 
 use nsh_base::theme;
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
+use nsh_core::file_dialog::{OpenDialog};
 use nsh_core::prelude::*;
 
 /// The web runtime has no blocking worker pool. Native file code is not
@@ -92,11 +92,10 @@ impl WaveFiles {
         .map_err(|error| error.to_string())?
     }
 
-    /// Opens the native file picker for CSV waveform files and resolves with their paths, or null.
-    pub async fn pick_csv_files() -> Result<Option<Vec<String>>, String> {
+    /// Opens the native file picker for oscilloscope waveform files and resolves with their paths, or null.
+    pub async fn pick_wave_files() -> Result<Option<Vec<String>>, String> {
         let dialog = OpenDialog::files()
             .multiple(true)
-            .filter(FileFilter::new("CSV 波形文件", ["csv"]))
             .button_label("选择波形文件");
         match pick_paths(dialog).await {
             Ok(Some(paths)) => Ok(Some(
@@ -110,12 +109,12 @@ impl WaveFiles {
         }
     }
 
-    /// Streams a CSV waveform into a precomputed `.wfm` intermediate file off the UI thread.
-    pub async fn convert_csv(source_path: String, dest_path: String) -> Result<Vec<f64>, String> {
+    /// Streams any supported oscilloscope waveform file into a precomputed `.wfm` intermediate file off the UI thread.
+    pub async fn convert_wave(source_path: String, dest_path: String) -> Result<Vec<f64>, String> {
         wave::set_convert_progress(&dest_path, 0.0);
         let progress_key = dest_path.clone();
         blocking(move || {
-            let result = wave::convert_csv_file(&source_path, &dest_path);
+            let result = wave::convert_file(&source_path, &dest_path);
             if result.is_ok() {
                 wave::set_convert_progress(&progress_key, 1.0);
             }
@@ -125,7 +124,7 @@ impl WaveFiles {
         .map_err(|error| error.to_string())?
     }
 
-    /// Current progress of `convert_csv` for `dest_path`, from 0 to 1.
+    /// Current progress of `convert_wave` for `dest_path`, from 0 to 1.
     pub fn convert_progress(dest_path: String) -> f64 {
         wave::convert_progress(dest_path)
     }

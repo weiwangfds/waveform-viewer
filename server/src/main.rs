@@ -100,21 +100,12 @@ fn sanitize_csv_name(raw: &str) -> Result<String, ApiError> {
     if name.is_empty()
         || name == "."
         || name == ".."
+        || name.starts_with('.')
         || name.contains('\0')
-        || !is_wave_text_name(&name)
     {
-        return Err(ApiError::bad_request(
-            "only .csv, .tsv and .txt waveform files are allowed",
-        ));
+        return Err(ApiError::bad_request("invalid waveform file name"));
     }
     Ok(name)
-}
-
-fn is_wave_text_name(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    [".csv", ".tsv", ".txt"]
-        .iter()
-        .any(|extension| lower.ends_with(extension))
 }
 
 fn sanitize_id(raw: &str) -> Result<String, ApiError> {
@@ -269,7 +260,7 @@ async fn start_conversion(state: AppState, name: String, csv: PathBuf, wfm: Path
             }
         }
         let result = match tokio::task::spawn_blocking(move || {
-            WaveFile::convert_csv_sync(&csv_string, &wfm_string)
+            WaveFile::convert_wave_sync(&csv_string, &wfm_string)
         })
         .await
         {
@@ -327,18 +318,18 @@ fn resolve_reference_path(state: &AppState, reference: &str) -> Option<PathBuf> 
     if file_name.is_empty() || file_name == "." || file_name == ".." {
         return None;
     }
-    if file_name.to_lowercase().ends_with(".wfm") {
-        let path = state.data_dir.join(".waveforms").join(file_name);
-        if path.is_file() {
-            return Some(path);
-        }
-        return None;
-    }
-    if !is_wave_text_name(file_name) {
-        return None;
-    }
+    // Source names are always cached as `.waveforms/<source-name>.wfm`; this
+    // also covers sources whose own extension is `.wfm`.
     let path = wfm_path(state, file_name);
-    if path.is_file() { Some(path) } else { None }
+    if path.is_file() {
+        return Some(path);
+    }
+    // Backward compatibility for callers passing the cache basename directly.
+    let cached = state.data_dir.join(".waveforms").join(file_name);
+    if cached.is_file() {
+        return Some(cached);
+    }
+    None
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -456,20 +447,18 @@ async fn list_files(State(state): State<AppState>) -> ApiResult<ListResponse> {
     let mut files = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        let is_csv = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .map(|ext| ext.eq_ignore_ascii_case("csv"))
-            .unwrap_or(false);
-        if !is_csv {
-            continue;
-        }
         let Some(name) = path.file_name().and_then(|value| value.to_str()).map(|value| value.to_owned()) else {
             continue;
         };
+        if name.starts_with('.') {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else {
             continue;
         };
+        if !meta.is_file() {
+            continue;
+        }
         let mtime_ms = meta
             .modified()
             .ok()
@@ -1250,7 +1239,7 @@ async fn open_file(
             Ok(wave) => wave,
             Err(first_error) if csv.is_file() => {
                 // Older cache files may use a previous .wfm format; rebuild from CSV.
-                WaveFile::convert_csv_sync(&csv.to_string_lossy(), &wfm_string)?;
+                WaveFile::convert_wave_sync(&csv.to_string_lossy(), &wfm_string)?;
                 WaveFile::open_sync(wfm_string).map_err(|_| first_error)?
             }
             Err(error) => return Err(error),

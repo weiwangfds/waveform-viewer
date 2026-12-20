@@ -57,12 +57,6 @@ app.error.invalidPath:
 app.error.parseFailed:
   en: "Parse failed"
   zh-CN: "解析失败"
-app.error.csvOnly:
-  en: "Only CSV waveform files are supported"
-  zh-CN: "仅支持 CSV 波形文件"
-app.picker.csvFilter:
-  en: "Waveform files (CSV)"
-  zh-CN: "波形文件 (CSV)"
 app.error.fileTooLarge:
   en: "File is too large"
   zh-CN: "文件过大"
@@ -121,8 +115,8 @@ library.uploadTitle:
   en: "Upload waveforms"
   zh-CN: "上传波形"
 library.uploadHint:
-  en: "Choose CSV waveform files; Rust streams a waveform pyramid in the background before adding them to the list"
-  zh-CN: "选择 CSV 波形文件，由 Rust 后台流式预计算波形金字塔并加入列表"
+  en: "Choose CSV/TSV/TXT or oscilloscope binary files (ISF, WFM, TRC, AGxx BIN, Rigol, Siglent, R&S, Yokogawa); Rust builds the waveform pyramid in the background"
+  zh-CN: "选择 CSV/TSV/TXT 或示波器二进制文件（ISF、WFM、TRC、AGxx BIN、Rigol、Siglent、R&S、Yokogawa），由 Rust 后台流式预计算波形金字塔并加入列表"
 library.uploadLabel:
   en: "Upload waveforms"
   zh-CN: "上传波形"
@@ -145,8 +139,8 @@ library.empty:
   en: "No waveform files yet"
   zh-CN: "还没有波形文件"
 library.emptyHint:
-  en: "Click \"Upload waveforms\" above to add CSV waveform files"
-  zh-CN: "点击上方「上传波形」添加 CSV 波形文件"
+  en: "Click \"Upload waveforms\" above to add oscilloscope waveform files"
+  zh-CN: "点击上方「上传波形」添加示波器波形文件"
 library.parseFailed:
   en: "Parse failed: %{error}"
   zh-CN: "解析失败：%{error}"
@@ -229,8 +223,8 @@ library.cancelMeta:
   en: "Cancel editing tags and remark"
   zh-CN: "取消编辑标签和备注"
 library.confirmDelete:
-  en: "Delete %{name}? This removes its waveform cache and CSV file."
-  zh-CN: "确认删除 %{name}？此操作会移除对应的波形缓存和 CSV 文件。"
+  en: "Delete %{name}? This removes its waveform cache and source file."
+  zh-CN: "确认删除 %{name}？此操作会移除对应的波形缓存和源文件。"
 library.confirmDeleteLabel:
   en: "Confirm delete"
   zh-CN: "确认删除"
@@ -360,6 +354,12 @@ viewer.autoRangeOff:
 viewer.autoRangeOn:
   en: "Enable auto range"
   zh-CN: "开启自动量程"
+viewer.smoothOff:
+  en: "Disable waveform smoothing"
+  zh-CN: "关闭波形平滑"
+viewer.smoothOn:
+  en: "Enable shape-preserving cubic smoothing (display only)"
+  zh-CN: "开启保形三次平滑（仅影响显示）"
 viewer.boxZoomExit:
   en: "Exit box zoom"
   zh-CN: "退出框选放大"

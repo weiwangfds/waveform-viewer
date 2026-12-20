@@ -145,6 +145,19 @@ export function transformTracePath(trace: string, from: number[], to: number[]):
         continue;
       }
       out += `${cmd}${formatPathCoord(x * sx + tx)} ${formatPathCoord(y * sy + ty)}`;
+    } else if (cmd === "C") {
+      index += 1;
+      const x1 = readNumber();
+      const y1 = readNumber();
+      const x2 = readNumber();
+      const y2 = readNumber();
+      const x = readNumber();
+      const y = readNumber();
+      if (![x1, y1, x2, y2, x, y].every(Number.isFinite)) {
+        if (index < length) index += 1;
+        continue;
+      }
+      out += `C${formatPathCoord(x1 * sx + tx)} ${formatPathCoord(y1 * sy + ty)} ${formatPathCoord(x2 * sx + tx)} ${formatPathCoord(y2 * sy + ty)} ${formatPathCoord(x * sx + tx)} ${formatPathCoord(y * sy + ty)}`;
     } else if (cmd === "V") {
       index += 1;
       const y = readNumber();

@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/release/weiwangfds/waveform-viewer)](https://github.com/weiwangfds/waveform-viewer/releases)
 
-离线示波器波形查看器，基于 [NSH](https://nsh.dev)（TSX + Rust）构建，支持 macOS、Windows 和 Linux。可导入多通道 CSV 波形，并在后台转换为带 M4 min/max 金字塔的磁盘存储 `.wfm` 文件，在原生桌面界面中流畅浏览超大波形。
+离线示波器波形查看器，基于 [NSH](https://nsh.dev)（TSX + Rust）构建，支持 macOS、Windows 和 Linux。可导入多通道 CSV 与主流示波器二进制导出，并在后台转换为带 M4 min/max 金字塔的磁盘存储 `.wfm` 文件，在原生桌面界面中流畅浏览超大波形。
 
 <p align="center">
   <img src="docs/screenshots/waveform-zoom-pan.gif" alt="波形查看器放大缩小与拖动演示" width="100%" />
@@ -19,26 +19,27 @@
 
 ## 适合谁
 
-- **硬件 / 测试测量工程师**：查看示波器导出的长存储多通道 CSV，做游标测量、自动测量、FFT 和触发搜索，标注问题后写进调试报告。
+- **硬件 / 测试测量工程师**：查看示波器导出的长存储多通道波形，做游标测量、自动测量、FFT 和触发搜索，标注问题后写进调试报告。
 - **嵌入式工程师**：离线分析 SPI / I2C / UART / GPIO 等时序波形，对比参考波形。
 - **电子专业学生与实验室**：免费、跨平台，不需要 MATLAB 授权或自己写绘图脚本。
 - **开源工具爱好者**：本地离线、MIT 开源，可自行构建或参与贡献。
 
 ## 核心亮点
 
-- **大文件依旧流畅**：CSV 在 UI 线程之外完成解析与转换；查看器只查询当前可见时间窗口，不把整个波形文件加载进内存。
+- **大文件依旧流畅**：CSV 与示波器二进制导出在 UI 线程之外流式解析并转换为 `.wfm`；查看器只查询当前可见时间窗口，不把整个波形文件加载进内存。
 - **顺滑的缩放与拖动**：M4 min/max 金字塔分块、缓存列查询和手势期间的降采样预览渲染，让千万到亿级采样点的波形也能流畅交互（已用 40 亿采样点、约 80 GB 的 CSV 数据实测验证）。
-- **示波器视觉习惯**：通道数按 CSV 列数自动识别（首列为时间，其余每列为一个通道，最多 64 通道），采用泰克风格通道配色、主题感知对比度、清晰迹线宽度，并支持上下分轨布局与拖动调整。
+- **示波器视觉习惯**：通道数按导入数据自动识别（最多 64 通道），采用泰克风格通道配色、主题感知对比度、清晰迹线宽度，并支持上下分轨布局与拖动调整。
 - **完整分析工作流**：文件库管理、光标测量、自动测量，以及右键快速绘制的草图标注（按文件持久化）。
 - **默认英文、支持中英切换**：可随时切换 English / 简体中文，并记住上次选择的语言。
 
 ## 功能特性
 
-- 异步上传 CSV 波形，显示单文件解析构建进度，支持重试与失败恢复
+- 异步上传 CSV/TSV/TXT 或主流示波器二进制导出，显示单文件解析构建进度，支持重试与失败恢复
 - 支持原生文件选择器，并在不可用时回退到内置文件选择器
-- 多通道分轨显示或合并叠加显示，通道数按 CSV 列数自动识别（首列为时间，其余每列为通道，最多 64 通道），采用泰克风格配色顺序（黄、青、红、绿、橙、蓝、洋红），适配明暗主题并保持示波器风格迹线宽度
+- 多通道分轨显示或合并叠加显示，通道数按导入数据自动识别（最多 64 通道），采用泰克风格配色顺序（黄、青、红、绿、橙、蓝、洋红），适配明暗主题并保持示波器风格迹线宽度
 - 拖动通道调整顺序、拖动分隔线调整轨道高度、重命名通道、隐藏或合并通道
 - 滚轮缩放、拖动平移、框选放大、重置视图，以及按通道自动设置电压范围
+- 可选的波形平滑显示开关（保形三次插值，经过全部原始采样点且不产生峰值过冲，仅影响绘制）并持久化
 - 磁盘存储的 `.wfm` 格式，包含 M4 min/max 金字塔和可见窗口查询，适合超大波形文件
 - 测量光标线（X 时间 / Y 电压），显示 Δt、ΔV 与频率读数
 - 可见区域自动测量：Vpp、Vmax、Vmin、Mean、RMS、AC RMS、Frequency、Duty、Period、上升/下降时间、正负脉冲宽度、Top/Base/Vamp、过冲/预冲与边沿计数
@@ -56,7 +57,7 @@
 
 ## 实现方式
 
-- **原生解析与存储**（`ext/waveform-viewer-native`）：Rust 将 CSV 流式写入 `.wfm` 中间文件，包含文件头、有界分块存储和每通道 M4 min/max 金字塔层。
+- **原生解析与存储**（`ext/waveform-viewer-native`）：Rust 自动识别导入格式，将校准后的采样流式写入 `.wfm` 中间文件，包含文件头、有界分块存储和每通道 M4 min/max 金字塔层。
 - **可见窗口查询**：TSX 查看器按当前时间范围和轨道宽度向 Rust 查询聚合后的 min/max 列，即使面对多 GB 级波形也能控制内存占用。
 - **Canvas 渲染**（`src/ScopeChart.tsx`、`src/scope/`）：缓存分块、手势期间的自适应预览、通道轨道与坐标轴、标注图层均通过 Canvas 绘制，保证缩放和拖动流畅。
 - **本地持久化**：通道名称、布局设置、标注、文件库元数据与语言偏好均保存在本地。
@@ -69,7 +70,22 @@
 - **Windows**：`.zip`（使用 Inno Setup 构建时附带 `-setup.exe` 安装包）
 - **Linux**：`.tar.gz`
 
-**CSV 格式说明**：文本波形（`.csv`、`.tsv`、`.txt`）第一列为时间，其余每列为通道（最多 64 通道）。导入器会自动识别逗号/分号/Tab/空白分隔符、UTF-8/UTF-16 BOM 编码、数据前元数据（`Model`、`Sample Interval`、`Horizontal/Vertical Units` 等）、单位（`s/ms/µs/ns/ps`、`V/mV/µV/kV`）、双行表头、`Start / Increment` 计数器和 `Record Length` 侧边列布局。详细规则与可复核样例见 [docs/measurements.md](docs/measurements.md) 与 `example/demo.csv`。暂不支持 `.xlsx`、`.mat`、WFM/ISF 二进制格式及交互式列映射界面；如导入异常，欢迎通过 [CSV 格式反馈 Issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) 提供脱敏后的文件前几行与示波器型号。
+**格式自动识别**：导入时按文件内容（魔数、块结构、文本布局）自动判断格式，不依赖扩展名，因此改名或无扩展名的导出也能导入；文件选择器不再限制扩展名。**支持的导入格式**：
+
+| 厂商 / 格式 | 文件 | 说明 |
+| --- | --- | --- |
+| 文本波形 | `.csv`、`.tsv`、`.txt` | 自动识别逗号/分号/Tab/空白分隔符、UTF-8/UTF-16 BOM、数据前元数据、单位、`Start/Increment` 计数器、`Record Length` 侧边列布局，以及分号分隔导出中的欧洲小数逗号。首列为时间，其余列为通道（最多 64 通道）。 |
+| Tektronix | `.isf`、`.wfm` | ISF 二进制头（`BYT_NR`/`NR_PT`/`YMULT`/`YOFF`/`YZERO`，支持包络）；WFM#001/#002/#003 大小端及旧版 LLWFM。FastFrame 导入首帧。 |
+| Keysight / Agilent | `.bin` | AG01 / AG03 / AG10 容器，float32 模拟通道；Peak Detect 的 max/min 缓冲区取平均。通道时间轴不一致的分段/历史捕获会明确报错。 |
+| Teledyne LeCroy | `.trc`、`.000` | LECROY_1_0 与 LECROY_2_3，8/16 位采样，大小端，支持 SCPI 块前缀。 |
+| Rigol | `.wfm`、`.bin` | DS1000Z、DS1000E/D、DS2000、DS4000 `.wfm`；DHO800/DHO1000 专有 `.wfm` 与官方 `.bin`；MSO5000 / MSO7000 / MSO8000 `.bin`。暂不支持 DS6000/DS1000B/C 与 DS2000 交织捕获。 |
+| Siglent | `.bin` | 官方文档 Binary Format V0.1–V6.0，包含 V4.0 8/16 位与 zoom 记录；旧 SDS1000X/SDS2000X 平台格式会明确拒绝。 |
+| Rohde & Schwarz | `.bin` + `.Wfm.bin` | RTP/RTO/RTM XML 元数据与配对二进制数据；支持 int8/int16/float32/XY，单次采集。历史/多采集导出会明确拒绝。 |
+| Yokogawa | `.wfm`、`.hdr` + `.wvf` | 单文件 ASCII 头 `.wfm`（32 位浮点）与 DL/WE `.hdr` + `.wvf` TRACE/BLOCK 配对（有/无符号整数或浮点采样）。 |
+
+暂不支持 `.xlsx`、`.mat`、`.psdata`、HDF5 及交互式列映射界面。详细规则、合成样例与验证说明见 [docs/measurements.md](docs/measurements.md)。如导入失败，欢迎通过 [格式反馈 Issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) 提供示波器型号与脱敏后的文件头/前几行。
+
+格式依据：[Tektronix 官方 `tm_data_types`](https://github.com/tektronix/tm_data_types) 与官方 WFM 参考手册（`077-0220-11`）；[Keysight BIN 格式官方说明](https://helpfiles.keysight.com/csg/d9300a/Help/Infiniium-UG/Content/Topics/Files/BIN_File_Format.htm)、[wavebin](https://github.com/sam210723/wavebin) 与 [RigolWFM](https://github.com/scottprahl/RigolWFM)；[Siglent 二进制波形格式应用笔记](https://www.int.siglent.com/u_file/download/25_10_21/How%20to%20Extract%20Data%20from%20the%20Binary%20File(EN03B).pdf)；以及 [RigolWFM](https://github.com/scottprahl/RigolWFM) / [sigrok](https://sigrok.org/wiki/Input_output_formats) 中的格式描述。
 
 ## Web 版本部署（Docker）
 
@@ -97,7 +113,7 @@ docker build \
 
 GitHub Actions 中始终使用官方 `rust:1.98-bookworm` 和 `debian:bookworm-slim` 镜像进行完整构建。
 
-浏览器访问 `http://localhost:8080`，上传 CSV 后可使用波形查看、自动测量、FFT、事件触发搜索、直方图、数学通道和参考波形等功能。数据和缓存保存在 `/data` 卷中。
+浏览器访问 `http://localhost:8080`，上传 CSV 或受支持的示波器捕获后可使用波形查看、自动测量、FFT、事件触发搜索、直方图、数学通道和参考波形等功能。数据和缓存保存在 `/data` 卷中。
 
 上传采用浏览器分片、断点续传，并分别显示上传进度与解析进度。后端配置在 `config/web.toml`（或用 `WAVEFORM_CONFIG` 指定）：`WAVEFORM_DATA_DIR`、`WAVEFORM_UPLOAD_DIR`、`WAVEFORM_CHUNK_SIZE`、`WAVEFORM_MAX_UPLOAD_BYTES`、`WAVEFORM_MAX_CONCURRENT_UPLOADS`、`WAVEFORM_MAX_CONCURRENT_CONVERSIONS`、`WAVEFORM_MAX_CONCURRENT_QUERIES`。默认限制并发分片写入、解析转换和查询任务，避免多用户同时上传/缩放拖垮后端；`max_upload_bytes = 0` 表示不限制大小。
 
@@ -139,7 +155,7 @@ server/                         Rust/Axum web HTTP 后端
 Dockerfile                      多阶段 web 镜像（NSH 静态前端 + Rust 后端）
 docker-compose.yml              本地 web 容器编排
 locales/                        中英文翻译（rust-i18n 格式）
-ext/waveform-viewer-native/     Rust 原生模块（CSV 解析、.wfm 读取、金字塔查询）
+ext/waveform-viewer-native/     Rust 原生模块（CSV/二进制格式解析、.wfm 读取、金字塔查询）
 docs/screenshots/               README 截图与缩放/拖动演示 GIF
 nsh.json                        应用元数据与依赖
 .github/workflows/release.yml   跨平台桌面端、Docker 镜像构建与 GitHub Release 发布工作流
@@ -164,7 +180,7 @@ git push origin v1.0.0
 ## 反馈与贡献
 
 - 遇到 Bug 或有功能建议，欢迎通过 [Issues](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) 反馈；
-- 如果有无法导入的示波器 CSV，请使用「CSV 格式兼容」模板，附上脱敏后的文件前几行和示波器型号；
+- 如果有无法导入的示波器导出，请使用「CSV 格式兼容」模板，附上示波器型号以及脱敏后的文件头/前几行（二进制格式请注明格式名称）；
 - 欢迎提交 PR 或 Star 支持项目。
 
 ## 许可证

@@ -35,10 +35,13 @@ function wrap(wave: WaveFile): WaveEngine {
 
 const nativeBackend: WaveBackend = {
   async open(path: string): Promise<OpenedWave> {
+    // Only files inside `.waveforms` are already-converted caches. A source
+    // capture named `*.wfm` still needs conversion into `.waveforms/*.wfm.wfm`.
+    const cachedSource = waveSourcePath(path);
     let dataPath = path;
-    if (!path.toLowerCase().endsWith(".wfm")) {
+    if (cachedSource === null) {
       dataPath = waveCachePath(path);
-      await WaveFiles.convertCsv(path, dataPath);
+      await WaveFiles.convertWave(path, dataPath);
     }
     let wave = new WaveFile(dataPath);
     let values: number[] = [];
@@ -49,7 +52,7 @@ const nativeBackend: WaveBackend = {
       const source = waveSourcePath(dataPath);
       if (source) {
         try {
-          await WaveFiles.convertCsv(source, dataPath);
+          await WaveFiles.convertWave(source, dataPath);
           recovered = new WaveFile(dataPath);
           values = await recovered.open();
         } catch {
@@ -70,7 +73,7 @@ const nativeBackend: WaveBackend = {
     return {
       engine: wrap(wave),
       values,
-      displayPath: waveDisplayPath(path),
+      displayPath: cachedSource === null ? path : waveDisplayPath(path),
     };
   },
 };

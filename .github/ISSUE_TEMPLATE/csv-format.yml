@@ -1,10 +1,10 @@
-name: "CSV 格式兼容 / CSV format support"
-description: "示波器导出的 CSV 无法导入或显示异常 / Scope CSV fails to import or renders incorrectly"
+name: "波形格式兼容 / Waveform format support"
+description: "示波器导出的 CSV 或二进制文件无法导入或显示异常 / Scope CSV or binary export fails to import or renders incorrectly"
 body:
   - type: markdown
     attributes:
       value: |
-        这个模板用于适配不同品牌示波器导出的 CSV。**请先脱敏，不要上传涉密或敏感波形数据**；只需要文件开头几行和一行数据即可定位格式。
+        这个模板用于适配不同品牌示波器导出的 CSV 或二进制格式。**请先脱敏，不要上传涉密或敏感波形数据**；CSV 只需文件开头几行和一行数据，二进制格式请提供文件头十六进制（前 64 字节）与示波器导出设置。
   - type: input
     id: scope
     attributes:
@@ -15,7 +15,7 @@ body:
   - type: textarea
     id: head
     attributes:
-      label: "CSV 文件前 10–15 行（请脱敏）/ First 10–15 lines (redacted)"
+      label: "文件头信息（CSV 前 10–15 行 / 二进制前 64 字节十六进制，请脱敏）/ Header (CSV lines or first 64 bytes hex, redacted)"
       render: text
       placeholder: |
         Model,MSO5...

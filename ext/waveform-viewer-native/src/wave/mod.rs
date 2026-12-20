@@ -11,6 +11,7 @@ use nsh_core::prelude::*;
 use crate::blocking;
 
 mod format;
+mod formats;
 mod freq;
 mod ingest;
 mod measure;
@@ -22,7 +23,7 @@ mod tests;
 
 use format::{get_f32, ChunkInfo, Header};
 pub(crate) use format::open_wave;
-pub(crate) use ingest::convert_csv_file;
+pub(crate) use formats::convert_file;
 
 pub const MAX_CHANNELS: usize = 64;
 pub(crate) const MATH_CHANNELS: usize = 2;
@@ -1146,9 +1147,9 @@ impl WaveFile {
     }
 
     /// Conversion helper for the web server; progress is tracked under `dest`.
-    pub fn convert_csv_sync(source: &str, dest: &str) -> Result<Vec<f64>, String> {
+    pub fn convert_wave_sync(source: &str, dest: &str) -> Result<Vec<f64>, String> {
         set_convert_progress(dest, 0.0);
-        let result = convert_csv_file(source, dest);
+        let result = convert_file(source, dest);
         if result.is_ok() {
             set_convert_progress(dest, 1.0);
         }
@@ -1720,7 +1721,7 @@ impl WaveFile {
     }
 
     /// SVG path for one channel in a view window.
-    /// `opts = [x0, x1, y0, y1, left, top, width, height, density]`
+    /// `opts = [x0, x1, y0, y1, left, top, width, height, density, smooth?]`
     pub fn trace(&mut self, channel: f64, opts: Vec<f64>) -> Result<String, String> {
         if !self.ready() {
             return Ok(String::new());
@@ -1754,6 +1755,7 @@ impl WaveFile {
         } else {
             1.0
         };
+        let smooth = opts.get(9).is_some_and(|value| value.is_finite() && *value > 0.5);
         let cols = ((width * density).ceil() as usize).max(1);
         let i0 = self
             .bound_index(x0, false)
@@ -1770,12 +1772,12 @@ impl WaveFile {
         let samples = i1 - i0;
         if s >= self.header.channels {
             if samples <= cols.saturating_mul(2) {
-                self.raw_trace(s, x0, x1, y0, y1, left, top, width, height, i0, i1)
+                self.raw_trace(s, x0, x1, y0, y1, left, top, width, height, i0, i1, smooth)
             } else {
                 self.column_trace(s, x0, x1, y0, y1, left, top, width, height, i0, i1, cols)
             }
         } else if samples <= cols.saturating_mul(2) {
-            self.raw_trace(s, x0, x1, y0, y1, left, top, width, height, i0, i1)
+            self.raw_trace(s, x0, x1, y0, y1, left, top, width, height, i0, i1, smooth)
         } else {
             let window = self.pyramid_window(i0, i1, cols);
             let too_coarse = window
@@ -1796,10 +1798,14 @@ impl WaveFile {
                         s, level, x0, x1, y0, y1, left, top, width, height, i0, i1, cols,
                     )
                 } else {
-                    self.pyramid_trace(s, x0, x1, y0, y1, left, top, width, height, i0, i1, cols)
+                    self.pyramid_trace(
+                        s, x0, x1, y0, y1, left, top, width, height, i0, i1, cols,
+                    )
                 }
             } else {
-                self.pyramid_trace(s, x0, x1, y0, y1, left, top, width, height, i0, i1, cols)
+                self.pyramid_trace(
+                    s, x0, x1, y0, y1, left, top, width, height, i0, i1, cols,
+                )
             }
         }
     }

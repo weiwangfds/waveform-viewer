@@ -98,6 +98,7 @@ export interface ScopeChartProps {
   onDeleteAnnotation: (id: number) => void;
   onClearAnnotations: () => void;
   autoRange: Accessor<boolean>;
+  smooth: Accessor<boolean>;
   annotationTool: Signal<AnnotationDrawTool | null>;
   boxZoom: Signal<boolean>;
   showStats: Accessor<boolean>;
@@ -1412,6 +1413,7 @@ export function ScopeChart(props: ScopeChartProps) {
                 displayRange,
                 currentRange,
                 interactive,
+                smooth: props.smooth,
               });
             }}
           />

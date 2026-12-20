@@ -9,6 +9,7 @@ export type IconName =
   | "separate"
   | "merge"
   | "auto"
+  | "smooth"
   | "box"
   | "measure"
   | "spectrum"
@@ -123,6 +124,18 @@ export function Icon(props: IconProps) {
             cx.lineTo(8, 11.8);
             cx.lineTo(10.1, 9.7);
             stroke();
+            break;
+          }
+          case "smooth": {
+            cx.beginPath();
+            cx.moveTo(2.2, 10.4);
+            cx.bezierCurveTo(4.6, 2.2, 6.6, 2.2, 8.0, 8.0);
+            cx.bezierCurveTo(9.4, 13.8, 11.4, 13.8, 13.8, 5.6);
+            stroke();
+            cx.beginPath();
+            cx.arc(2.3, 10.4, 1.15, 0, Math.PI * 2);
+            cx.arc(13.7, 5.6, 1.15, 0, Math.PI * 2);
+            cx.fill();
             break;
           }
           case "box": {

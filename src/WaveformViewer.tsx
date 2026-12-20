@@ -44,6 +44,7 @@ import {
   AUTO_RANGE_KEY,
   CHANNEL_NAMES_KEY,
   LANE_TRANSITION,
+  SMOOTH_KEY,
   iconButtonStyle,
   iconSegmentButtonStyle,
   segmentedStyle,
@@ -99,6 +100,7 @@ export function WaveformViewer(props: {
   const draftName = signal("");
   const nameBeforeEdit = signal("");
   const autoRange = signal(false);
+  const smooth = signal(false);
   const boxZoom = signal(false);
   const statsOpen = signal(false);
   const spectrumOpen = signal(false);
@@ -133,6 +135,15 @@ export function WaveformViewer(props: {
       .then((raw) => {
         if (raw === "1") autoRange.set(true);
         else if (raw === "0") autoRange.set(false);
+      })
+      .catch(() => {});
+  });
+
+  effect(() => {
+    void Storage.getItem(SMOOTH_KEY)
+      .then((raw) => {
+        if (raw === "1") smooth.set(true);
+        else if (raw === "0") smooth.set(false);
       })
       .catch(() => {});
   });
@@ -389,6 +400,12 @@ export function WaveformViewer(props: {
     void Storage.setItem(AUTO_RANGE_KEY, next ? "1" : "0").catch(() => {});
   };
 
+  const toggleSmooth = () => {
+    const next = !smooth();
+    smooth.set(next);
+    void Storage.setItem(SMOOTH_KEY, next ? "1" : "0").catch(() => {});
+  };
+
   const toggleMergeMode = () => {
     if (mergeMode()) {
       cancelMerge();
@@ -620,6 +637,31 @@ export function WaveformViewer(props: {
               activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
             >
               <Icon name="auto" size={15} color={autoRange() ? "inverse" : "foreground"} />
+            </View>
+
+            <View
+              role="button"
+              testID="smooth-toggle"
+              accessibilityLabel={smooth() ? t("viewer.smoothOff") : t("viewer.smoothOn")}
+              accessibilityState={{ selected: smooth() }}
+              tooltip={<Hint label={smooth() ? t("viewer.smoothOff") : t("viewer.smoothOn")} />}
+              onPress={toggleSmooth}
+              style={{
+                ...iconButtonStyle,
+                cursor: "pointer",
+                transitionProperty: "all",
+                transitionDuration: 140,
+                transitionTimingFunction: "ease-out",
+                borderWidth: 1,
+                borderColor: smooth() ? "#3b82f6" : "rgba(127,127,127,0.18)",
+                backgroundColor: smooth() ? "#3b82f6" : "rgba(127,127,127,0.08)",
+              }}
+              hoverStyle={{
+                backgroundColor: smooth() ? "rgba(59,130,246,0.9)" : "rgba(127,127,127,0.16)",
+              }}
+              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+            >
+              <Icon name="smooth" size={15} color={smooth() ? "inverse" : "foreground"} />
             </View>
 
             <View
@@ -1288,6 +1330,7 @@ export function WaveformViewer(props: {
             onDeleteAnnotation={deleteAnnotation}
             onClearAnnotations={clearAnnotations}
             autoRange={autoRange}
+            smooth={smooth}
             annotationTool={annotationTool}
             boxZoom={boxZoom}
             showStats={statsOpen}

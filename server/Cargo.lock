@@ -2065,6 +2065,7 @@ dependencies = [
 name = "waveform-viewer-native"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "nsh-base",
  "nsh-core",
  "rustfft",

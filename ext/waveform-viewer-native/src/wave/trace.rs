@@ -94,6 +94,23 @@ impl PathWriter {
     }
 
     #[inline]
+    fn cubic(&mut self, cx1: f64, cy1: f64, cx2: f64, cy2: f64, x: f64, y: f64) {
+        self.d.push(b'C');
+        push_num(&mut self.d, cx1);
+        self.d.push(b' ');
+        push_num(&mut self.d, cy1);
+        self.d.push(b' ');
+        push_num(&mut self.d, cx2);
+        self.d.push(b' ');
+        push_num(&mut self.d, cy2);
+        self.d.push(b' ');
+        push_num(&mut self.d, x);
+        self.d.push(b' ');
+        push_num(&mut self.d, y);
+        self.open = true;
+    }
+
+    #[inline]
     fn gap(&mut self) {
         self.open = false;
     }
@@ -101,6 +118,129 @@ impl PathWriter {
     fn finish(self) -> String {
         // SAFETY: only ASCII commands/digits and UTF-8 `write!` output are appended.
         unsafe { String::from_utf8_unchecked(self.d) }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TraceColumn {
+    px: f64,
+    first: f64,
+    min: f64,
+    max: f64,
+    last: f64,
+}
+
+/// Shape-preserving monotone cubic Hermite interpolation (Fritsch-Carlson).
+/// Every original point stays on the curve and local extrema never overshoot.
+fn write_smooth_point_run(writer: &mut PathWriter, points: &[(f64, f64)]) -> bool {
+    let n = points.len();
+    if n < 3 {
+        return false;
+    }
+    let mut dx = Vec::with_capacity(n - 1);
+    let mut slopes = Vec::with_capacity(n - 1);
+    for i in 0..n - 1 {
+        let h = points[i + 1].0 - points[i].0;
+        if !(h > 0.0) {
+            return false;
+        }
+        dx.push(h);
+        slopes.push((points[i + 1].1 - points[i].1) / h);
+    }
+    let mut tangents = vec![0.0; n];
+    tangents[0] = slopes[0];
+    tangents[n - 1] = slopes[n - 2];
+    for i in 1..n - 1 {
+        let d0 = slopes[i - 1];
+        let d1 = slopes[i];
+        if d0 * d1 <= 0.0 {
+            tangents[i] = 0.0;
+        } else {
+            let h0 = dx[i - 1];
+            let h1 = dx[i];
+            let w1 = 2.0 * h1 + h0;
+            let w2 = h1 + 2.0 * h0;
+            tangents[i] = (w1 + w2) / (w1 / d0 + w2 / d1);
+        }
+    }
+    for i in 0..n - 1 {
+        let d = slopes[i];
+        if d == 0.0 {
+            tangents[i] = 0.0;
+            tangents[i + 1] = 0.0;
+            continue;
+        }
+        let mut alpha = tangents[i] / d;
+        let mut beta = tangents[i + 1] / d;
+        if alpha < 0.0 {
+            tangents[i] = 0.0;
+            alpha = 0.0;
+        }
+        if beta < 0.0 {
+            tangents[i + 1] = 0.0;
+            beta = 0.0;
+        }
+        let magnitude = alpha * alpha + beta * beta;
+        if magnitude > 9.0 {
+            let scale = 3.0 / magnitude.sqrt();
+            tangents[i] *= scale;
+            tangents[i + 1] *= scale;
+        }
+    }
+    writer.point(points[0].0, points[0].1);
+    for i in 0..n - 1 {
+        let (x0, y0) = points[i];
+        let (x1, y1) = points[i + 1];
+        let h = dx[i];
+        let c1x = x0 + h / 3.0;
+        let c1y = y0 + tangents[i] * h / 3.0;
+        let c2x = x1 - h / 3.0;
+        let c2y = y1 - tangents[i + 1] * h / 3.0;
+        writer.cubic(c1x, c1y, c2x, c2y, x1, y1);
+    }
+    true
+}
+
+fn write_column_runs(
+    writer: &mut PathWriter,
+    runs: &[Vec<TraceColumn>],
+    py_of: &impl Fn(f64) -> f64,
+) {
+    for run in runs {
+        if run.is_empty() {
+            continue;
+        }
+        writer.gap();
+        for column in run {
+            let yf = py_of(column.first);
+            let yl = py_of(column.min);
+            let yh = py_of(column.max);
+            let ye = py_of(column.last);
+            writer.point(column.px, yf);
+            if yl != yh {
+                if yf != yl {
+                    writer.vline(yl);
+                }
+                writer.vline(yh);
+                if ye != yh {
+                    writer.vline(ye);
+                }
+            } else if ye != yf {
+                writer.vline(ye);
+            }
+        }
+    }
+}
+
+fn write_point_runs(writer: &mut PathWriter, runs: &[Vec<(f64, f64)>]) {
+    for run in runs {
+        if run.is_empty() {
+            continue;
+        }
+        writer.gap();
+        for &(px, py) in run {
+            writer.point(px, py);
+        }
     }
 }
 
@@ -118,6 +258,7 @@ impl WaveFile {
         height: f64,
         start: usize,
         end: usize,
+        smooth: bool,
     ) -> Result<String, String> {
         let kx = width / (x1 - x0);
         let ky = if y1 == y0 { 0.0 } else { height / (y1 - y0) };
@@ -130,7 +271,8 @@ impl WaveFile {
                 r1(bottom - (value - y0) * ky)
             }
         };
-        let mut writer = PathWriter::new((end - start).min(65_536) * 24);
+        let mut runs: Vec<Vec<(f64, f64)>> = Vec::new();
+        let mut run: Vec<(f64, f64)> = Vec::new();
         let chunk_rows = self.header.chunk_rows as usize;
         let mut pos = start;
         while pos < end {
@@ -166,11 +308,13 @@ impl WaveFile {
                         .map(f64::from)
                         .unwrap_or(f64::NAN);
                     if !time.is_finite() || !value.is_finite() {
-                        writer.gap();
+                        if !run.is_empty() {
+                            runs.push(std::mem::take(&mut run));
+                        }
                         continue;
                     }
                     let px = r1(left + (time - x0) * kx);
-                    writer.point(px, py_of(value));
+                    run.push((px, py_of(value)));
                 }
             } else {
                 let times = self.time_values(ci, local_start, local_start + count)?;
@@ -179,14 +323,35 @@ impl WaveFile {
                     let time = times.get(i).copied().unwrap_or(f64::NAN);
                     let value = values.get(i).copied().map(f64::from).unwrap_or(f64::NAN);
                     if !time.is_finite() || !value.is_finite() {
-                        writer.gap();
+                        if !run.is_empty() {
+                            runs.push(std::mem::take(&mut run));
+                        }
                         continue;
                     }
                     let px = r1(left + (time - x0) * kx);
-                    writer.point(px, py_of(value));
+                    run.push((px, py_of(value)));
                 }
             }
             pos = stop;
+        }
+        if !run.is_empty() {
+            runs.push(run);
+        }
+        let mut writer = PathWriter::new((end - start).min(65_536) * 24);
+        if smooth {
+            for run in &runs {
+                if run.is_empty() {
+                    continue;
+                }
+                writer.gap();
+                if !write_smooth_point_run(&mut writer, run) {
+                    for &(px, py) in run {
+                        writer.point(px, py);
+                    }
+                }
+            }
+        } else {
+            write_point_runs(&mut writer, &runs);
         }
         Ok(writer.finish())
     }
@@ -216,48 +381,38 @@ impl WaveFile {
                 r1(bottom - (value - y0) * ky)
             }
         };
-        let mut writer = PathWriter::new(cols.min(65_536) * 24);
+        let mut runs: Vec<Vec<TraceColumn>> = Vec::new();
+        let mut run: Vec<TraceColumn> = Vec::new();
         let chunk_rows = self.header.chunk_rows as usize;
         let inv_cols = cols as f64 / (x1 - x0);
+        let px_of = |col: usize| left + ((col as f64 + 0.5) / cols as f64) * width;
         let mut current_col: Option<usize> = None;
         let mut first = 0.0f64;
         let mut min = f64::INFINITY;
         let mut max = f64::NEG_INFINITY;
         let mut last = 0.0f64;
-        let flush = |writer: &mut PathWriter,
-                     col: usize,
-                     first: f64,
-                     min: f64,
-                     max: f64,
-                     last: f64| {
-            let px = left + ((col as f64 + 0.5) / cols as f64) * width;
-            let yf = py_of(first);
-            let yl = py_of(min);
-            let yh = py_of(max);
-            let ye = py_of(last);
-            writer.point(px, yf);
-            if yl != yh {
-                if yf != yl {
-                    writer.vline(yl);
+        macro_rules! finish_run {
+            () => {
+                if !run.is_empty() {
+                    runs.push(std::mem::take(&mut run));
                 }
-                writer.vline(yh);
-                if ye != yh {
-                    writer.vline(ye);
-                }
-            } else if ye != yf {
-                writer.vline(ye);
-            }
-        };
+            };
+        }
         macro_rules! feed_sample {
             ($time:expr, $value:expr) => {{
                 let time = $time;
                 let value = $value;
                 if !time.is_finite() || !value.is_finite() {
-                    if current_col.is_some() {
-                        flush(&mut writer, current_col.unwrap(), first, min, max, last);
-                        current_col = None;
+                    if let Some(active) = current_col.take() {
+                        run.push(TraceColumn {
+                            px: px_of(active),
+                            first,
+                            min,
+                            max,
+                            last,
+                        });
                     }
-                    writer.gap();
+                    finish_run!();
                 } else {
                     let col = ((time - x0) * inv_cols)
                         .floor()
@@ -273,7 +428,13 @@ impl WaveFile {
                             last = value;
                         }
                         Some(active) => {
-                            flush(&mut writer, active, first, min, max, last);
+                            run.push(TraceColumn {
+                                px: px_of(active),
+                                first,
+                                min,
+                                max,
+                                last,
+                            });
                             current_col = Some(col);
                             first = value;
                             min = value;
@@ -346,9 +507,18 @@ impl WaveFile {
             }
             pos = stop;
         }
-        if let Some(col) = current_col {
-            flush(&mut writer, col, first, min, max, last);
+        if let Some(active) = current_col {
+            run.push(TraceColumn {
+                px: px_of(active),
+                first,
+                min,
+                max,
+                last,
+            });
         }
+        finish_run!();
+        let mut writer = PathWriter::new(cols.min(65_536) * 24);
+        write_column_runs(&mut writer, &runs, &py_of);
         Ok(writer.finish())
     }
 
@@ -390,37 +560,22 @@ impl WaveFile {
                 r1(bottom - (value - y0) * ky)
             }
         };
-        let mut writer = PathWriter::new(cols.min(65_536) * 24);
+        let mut runs: Vec<Vec<TraceColumn>> = Vec::new();
+        let mut run: Vec<TraceColumn> = Vec::new();
         let inv_cols = cols as f64 / (x1 - x0);
-        let flush = |writer: &mut PathWriter,
-                     col: usize,
-                     first: f64,
-                     min: f64,
-                     max: f64,
-                     last: f64| {
-            let px = left + ((col as f64 + 0.5) / cols as f64) * width;
-            let yf = py_of(first);
-            let yl = py_of(min);
-            let yh = py_of(max);
-            let ye = py_of(last);
-            writer.point(px, yf);
-            if yl != yh {
-                if yf != yl {
-                    writer.vline(yl);
-                }
-                writer.vline(yh);
-                if ye != yh {
-                    writer.vline(ye);
-                }
-            } else if ye != yf {
-                writer.vline(ye);
-            }
-        };
+        let px_of = |col: usize| left + ((col as f64 + 0.5) / cols as f64) * width;
         let mut current_col: Option<usize> = None;
         let mut col_first = 0.0f64;
         let mut col_min = f64::INFINITY;
         let mut col_max = f64::NEG_INFINITY;
         let mut col_last = 0.0f64;
+        macro_rules! finish_run {
+            () => {
+                if !run.is_empty() {
+                    runs.push(std::mem::take(&mut run));
+                }
+            };
+        }
         let bucket_bytes = self.header.bucket_bytes();
         let mut bucket = b0;
         while bucket < b1 {
@@ -443,9 +598,15 @@ impl WaveFile {
                 let last = get_f32(record, at + 12);
                 if !time.is_finite() || !min.is_finite() || !max.is_finite() {
                     if let Some(active) = current_col.take() {
-                        flush(&mut writer, active, col_first, col_min, col_max, col_last);
+                        run.push(TraceColumn {
+                            px: px_of(active),
+                            first: col_first,
+                            min: col_min,
+                            max: col_max,
+                            last: col_last,
+                        });
                     }
-                    writer.gap();
+                    finish_run!();
                     continue;
                 }
                 let bucket_first = f64::from(if first.is_nan() { min } else { first });
@@ -466,7 +627,13 @@ impl WaveFile {
                         col_last = bucket_last;
                     }
                     Some(active) => {
-                        flush(&mut writer, active, col_first, col_min, col_max, col_last);
+                        run.push(TraceColumn {
+                            px: px_of(active),
+                            first: col_first,
+                            min: col_min,
+                            max: col_max,
+                            last: col_last,
+                        });
                         current_col = Some(col);
                         col_first = bucket_first;
                         col_min = bucket_min;
@@ -485,8 +652,17 @@ impl WaveFile {
             bucket = tile_last;
         }
         if let Some(active) = current_col {
-            flush(&mut writer, active, col_first, col_min, col_max, col_last);
+            run.push(TraceColumn {
+                px: px_of(active),
+                first: col_first,
+                min: col_min,
+                max: col_max,
+                last: col_last,
+            });
         }
+        finish_run!();
+        let mut writer = PathWriter::new(cols.min(65_536) * 24);
+        write_column_runs(&mut writer, &runs, &py_of);
         Ok(writer.finish())
     }
 
@@ -550,7 +726,8 @@ impl WaveFile {
                 r1(bottom - (value - y0) * ky)
             }
         };
-        let mut writer = PathWriter::new(count.min(65_536) * 24);
+        let mut runs: Vec<Vec<TraceColumn>> = Vec::new();
+        let mut run: Vec<TraceColumn> = Vec::new();
         let bucket_bytes = self.header.bucket_bytes();
         let mut bucket = b0;
         while bucket < b1 {
@@ -572,29 +749,27 @@ impl WaveFile {
                 let max = get_f32(record, at + 8);
                 let last = get_f32(record, at + 12);
                 if !time.is_finite() || !min.is_finite() || !max.is_finite() {
-                    writer.gap();
+                    if !run.is_empty() {
+                        runs.push(std::mem::take(&mut run));
+                    }
                     continue;
                 }
                 let px = r1(left + (time - x0) * kx);
-                let yf = py_of(f64::from(if first.is_nan() { min } else { first }));
-                let yl = py_of(f64::from(min));
-                let yh = py_of(f64::from(max));
-                let ye = py_of(f64::from(if last.is_nan() { max } else { last }));
-                writer.point(px, yf);
-                if yl != yh {
-                    if yf != yl {
-                        writer.vline(yl);
-                    }
-                    writer.vline(yh);
-                    if ye != yh {
-                        writer.vline(ye);
-                    }
-                } else if ye != yf {
-                    writer.vline(ye);
-                }
+                run.push(TraceColumn {
+                    px,
+                    first: f64::from(if first.is_nan() { min } else { first }),
+                    min: f64::from(min),
+                    max: f64::from(max),
+                    last: f64::from(if last.is_nan() { max } else { last }),
+                });
             }
             bucket = tile_last;
         }
+        if !run.is_empty() {
+            runs.push(run);
+        }
+        let mut writer = PathWriter::new(count.min(65_536) * 24);
+        write_column_runs(&mut writer, &runs, &py_of);
         Ok(writer.finish())
     }
 }

@@ -1141,3 +1141,875 @@ const CHANNELS: usize = 7;
         assert!((spectrum[1] - 9.86).abs() < 0.2, "demo thd {}", spectrum[1]);
         let _ = fs::remove_file(wfm);
     }
+
+    // -----------------------------------------------------------------------
+    // Oscilloscope format coverage
+    // -----------------------------------------------------------------------
+
+    fn source_file(name: &str, ext: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "nsh-wave-src-{name}-{}-{}.{ext}",
+            std::process::id(),
+            TEST_TMP.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn convert_and_open(source: &Path, stem: &str) -> (Vec<f64>, WaveFile) {
+        let wfm = temp_file(&format!("{stem}.wfm"));
+        let meta = convert_file(
+            source.to_string_lossy().as_ref(),
+            wfm.to_string_lossy().as_ref(),
+        )
+        .unwrap();
+        let wave = open_test_wave(&wfm);
+        (meta, wave)
+    }
+
+    fn put_bytes(buf: &mut [u8], offset: usize, bytes: &[u8]) {
+        buf[offset..offset + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn put_u16_le(buf: &mut [u8], offset: usize, value: u16) {
+        put_bytes(buf, offset, &value.to_le_bytes());
+    }
+    fn put_u32_le(buf: &mut [u8], offset: usize, value: u32) {
+        put_bytes(buf, offset, &value.to_le_bytes());
+    }
+    fn put_i32_le(buf: &mut [u8], offset: usize, value: i32) {
+        put_bytes(buf, offset, &value.to_le_bytes());
+    }
+    fn put_i64_le(buf: &mut [u8], offset: usize, value: i64) {
+        put_bytes(buf, offset, &value.to_le_bytes());
+    }
+    fn put_u64_le(buf: &mut [u8], offset: usize, value: u64) {
+        put_bytes(buf, offset, &value.to_le_bytes());
+    }
+    fn put_f32_le(buf: &mut [u8], offset: usize, value: f32) {
+        put_bytes(buf, offset, &value.to_le_bytes());
+    }
+    fn put_f64_le(buf: &mut [u8], offset: usize, value: f64) {
+        put_bytes(buf, offset, &value.to_le_bytes());
+    }
+
+    #[test]
+    fn tektronix_isf_matches_reference_header_and_scaling() {
+        let samples: [i16; 4] = [-10, 0, 10, 20];
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b":WFMP:BYT_N 2;BIT_N 16;BN_F RI;BYT_O MSB;");
+        payload.extend_from_slice(
+            b"WFI \"Ch1, DC coupling, 1.0V/div\";NR_P 4;PT_F Y;XIN 2.5E-9;",
+        );
+        payload.extend_from_slice(b"XZE -5E-9;PT_O 2;YMU 0.02;YOF 5;YZE 0.25;:CURV ");
+        let curve_len = (samples.len() * 2).to_string();
+        payload.push(b'#');
+        payload.push((curve_len.len() as u8 + b'0') as char as u8);
+        payload.extend_from_slice(curve_len.as_bytes());
+        for sample in samples {
+            payload.extend_from_slice(&sample.to_be_bytes());
+        }
+        let source = source_file("synthetic", "isf");
+        fs::write(&source, payload).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "isf");
+        assert_eq!(meta[0] as usize, 4);
+        assert_eq!(meta[1] as usize, 1);
+        let expected = [-0.05, 0.15, 0.35, 0.55];
+        for (i, want) in expected.iter().enumerate() {
+            assert!((wave.y(0.0, i as f64) - want).abs() < 1e-6, "i={i}");
+        }
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 2.5e-3).abs() < 1e-9, "dt_us={dt_us}");
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn tektronix_wfm_003_parses_dimension_and_curve_offsets() {
+        let mut buf = vec![0u8; 1024];
+        buf[0] = 0x0F;
+        buf[1] = 0x0F;
+        buf[2] = b':';
+        put_bytes(&mut buf, 3, b"WFM#003");
+        buf[15] = 2;
+        put_i32_le(&mut buf, 16, 1024); // curve buffer offset
+        put_bytes(&mut buf, 40, b"DPO7104");
+        put_i32_le(&mut buf, 122, 2); // vector YT
+        put_f64_le(&mut buf, 168, 0.01); // exp_dim1.dim_scale
+        put_f64_le(&mut buf, 176, -1.0); // exp_dim1.dim_offset
+        put_i32_le(&mut buf, 168 + 72, 0); // int16
+        put_f64_le(&mut buf, 488, 1e-6); // imp_dim1.dim_scale
+        put_f64_le(&mut buf, 496, 0.0); // imp_dim1.dim_offset
+        put_u32_le(&mut buf, 504, 4); // dim_size
+        put_u32_le(&mut buf, 808 + 14, 0); // data_start_offset
+        put_u32_le(&mut buf, 808 + 18, 8); // postcharge_start_offset
+        put_u32_le(&mut buf, 808 + 26, 8); // end_of_curve_buffer_offset
+        let mut file_bytes = buf;
+        for sample in [100i16, 200, 300, 400] {
+            file_bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let source = source_file("synthetic", "wfm");
+        fs::write(&source, file_bytes).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "tek-wfm003");
+        assert_eq!(meta[0] as usize, 4);
+        for (i, want) in [0.0, 1.0, 2.0, 3.0].iter().enumerate() {
+            assert!((wave.y(0.0, i as f64) - want).abs() < 1e-6, "i={i}");
+        }
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 1.0).abs() < 1e-6, "dt_us={dt_us}");
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn lecroy_trc_handles_scpi_prefix_and_endianness() {
+        for little_endian in [true, false] {
+            let mut block = vec![0u8; 346];
+            put_bytes(&mut block, 0, b"WAVEDESC");
+            put_bytes(&mut block, 16, b"LECROY_2_3");
+            let endian_u16 = |v: u16| if little_endian { v.to_le_bytes() } else { v.to_be_bytes() };
+            put_bytes(&mut block, 32, &endian_u16(1)); // word
+            put_bytes(&mut block, 34, &endian_u16(if little_endian { 1 } else { 0 }));
+            let i32v = |v: i32| if little_endian { v.to_le_bytes() } else { v.to_be_bytes() };
+            let f32v = |v: f32| if little_endian { v.to_le_bytes() } else { v.to_be_bytes() };
+            put_bytes(&mut block, 36, &i32v(346));
+            put_bytes(&mut block, 60, &i32v(8)); // wave_array_1_len
+            put_bytes(&mut block, 76, b"WAVERUNNER");
+            put_bytes(&mut block, 116, &i32v(4)); // wave_array_count
+            put_bytes(&mut block, 144, &i32v(1));
+            put_bytes(&mut block, 156, &f32v(0.5)); // vertical_gain
+            put_bytes(&mut block, 160, &f32v(-1.0)); // vertical_offset
+            put_bytes(&mut block, 176, &f32v(1e-9)); // horiz_interval
+            let offset = -2e-9f64;
+            let off_bytes = if little_endian { offset.to_le_bytes() } else { offset.to_be_bytes() };
+            put_bytes(&mut block, 180, &off_bytes);
+            put_bytes(&mut block, 344, &endian_u16(0));
+            let mut file_bytes = b"#41024".to_vec(); // SCPI transport prefix
+            file_bytes.extend_from_slice(&block);
+            for sample in [0i16, 2, 4, 6] {
+                file_bytes.extend_from_slice(&if little_endian {
+                    sample.to_le_bytes()
+                } else {
+                    sample.to_be_bytes()
+                });
+            }
+            let source = source_file("synthetic", "trc");
+            fs::write(&source, &file_bytes).unwrap();
+            let (meta, mut wave) = convert_and_open(&source, "trc");
+            assert_eq!(meta[0] as usize, 4);
+            for (i, want) in [1.0, 2.0, 3.0, 4.0].iter().enumerate() {
+                assert!(
+                    (wave.y(0.0, i as f64) - want).abs() < 1e-6,
+                    "little={little_endian} i={i}"
+                );
+            }
+            let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+            assert!((dt_us - 1e-3).abs() < 1e-9, "dt_us={dt_us}");
+            let _ = fs::remove_file(source);
+        }
+    }
+
+    fn push_agilent_waveform(
+        body: &mut Vec<u8>,
+        label: &str,
+        points: u32,
+        x_origin: f64,
+        x_increment: f64,
+        payload: &[f32],
+    ) {
+        let mut h = [0u8; 140];
+        put_u32_le(&mut h, 0, 140);
+        put_u32_le(&mut h, 4, 1);
+        put_u32_le(&mut h, 8, 1);
+        put_u32_le(&mut h, 12, points);
+        put_f32_le(&mut h, 20, (points as f32) * (x_increment as f32));
+        put_f64_le(&mut h, 24, x_origin);
+        put_f64_le(&mut h, 32, x_increment);
+        put_f64_le(&mut h, 40, x_origin);
+        put_u32_le(&mut h, 48, 2);
+        put_u32_le(&mut h, 52, 1);
+        put_bytes(&mut h, 88, b"DSO-X 1102G:CNTEST");
+        put_bytes(&mut h, 112, label.as_bytes());
+        body.extend_from_slice(&h);
+        let mut dh = [0u8; 12];
+        put_u32_le(&mut dh, 0, 12);
+        put_u16_le(&mut dh, 4, 1);
+        put_u16_le(&mut dh, 6, 4);
+        put_u32_le(&mut dh, 8, (payload.len() * 4) as u32);
+        body.extend_from_slice(&dh);
+        for v in payload {
+            body.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn keysight_ag10_bin_reads_multi_channel_float32() {
+        let mut body = Vec::new();
+        push_agilent_waveform(&mut body, "1", 4, -2e-6, 1e-6, &[1.0, 2.0, 3.0, 4.0]);
+        push_agilent_waveform(&mut body, "2", 4, -2e-6, 1e-6, &[10.0, 20.0, 30.0, 40.0]);
+        let mut file_bytes = b"AG10".to_vec();
+        file_bytes.extend_from_slice(&((12 + body.len()) as u32).to_le_bytes());
+        file_bytes.extend_from_slice(&2u32.to_le_bytes());
+        file_bytes.extend_from_slice(&body);
+        let source = source_file("synthetic", "bin");
+        fs::write(&source, file_bytes).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "agilent");
+        assert_eq!(meta[0] as usize, 4);
+        assert_eq!(meta[1] as usize, 2);
+        for i in 0..4 {
+            assert!((wave.y(0.0, i as f64) - (i + 1) as f64).abs() < 1e-6);
+            assert!((wave.y(1.0, i as f64) - 10.0 * (i + 1) as f64).abs() < 1e-6);
+        }
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 1.0).abs() < 1e-6);
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn rigol_mso_and_dho_bin_container_layouts() {
+        // RG01 MSO5000 container (12-byte file header, 140-byte waveform header).
+        let mut body = Vec::new();
+        push_agilent_waveform(&mut body, "CH1", 4, 2e-6, 1e-6, &[1.0, 2.0, 3.0, 4.0]);
+        let mut mso = b"RG01".to_vec();
+        mso.extend_from_slice(&((12 + body.len()) as u32).to_le_bytes());
+        mso.extend_from_slice(&1u32.to_le_bytes());
+        mso.extend_from_slice(&body);
+        let source = source_file("synthetic-mso", "bin");
+        fs::write(&source, mso).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "rigol-mso");
+        assert_eq!(meta[0] as usize, 4);
+        for (i, want) in [1.0, 2.0, 3.0, 4.0].iter().enumerate() {
+            assert!((wave.y(0.0, i as f64) - want).abs() < 1e-6);
+        }
+        let _ = fs::remove_file(source);
+
+        // RG03 DHO container (16-byte file header, 16-byte data header).
+        let mut body = Vec::new();
+        for (label, values) in [
+            ("CH1", [1.0f32, 2.0, 3.0, 4.0]),
+            ("CH2", [10.0f32, 20.0, 30.0, 40.0]),
+        ] {
+            let mut h = [0u8; 140];
+            put_u32_le(&mut h, 0, 140);
+            put_u32_le(&mut h, 4, 1);
+            put_u32_le(&mut h, 8, 1);
+            put_u32_le(&mut h, 12, 4);
+            put_f64_le(&mut h, 32, 1e-6);
+            put_f64_le(&mut h, 40, 4e-6);
+            put_u32_le(&mut h, 48, 2);
+            put_u32_le(&mut h, 52, 1);
+            put_bytes(&mut h, 88, b"DHO824");
+            put_bytes(&mut h, 112, label.as_bytes());
+            body.extend_from_slice(&h);
+            let mut dh = [0u8; 16];
+            put_u32_le(&mut dh, 0, 16);
+            put_u16_le(&mut dh, 4, 1);
+            put_u16_le(&mut dh, 6, 4);
+            put_u64_le(&mut dh, 8, 16);
+            body.extend_from_slice(&dh);
+            for v in values {
+                body.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let mut dho = b"RG03".to_vec();
+        dho.extend_from_slice(&((16 + body.len()) as u64).to_le_bytes());
+        dho.extend_from_slice(&2u32.to_le_bytes());
+        dho.extend_from_slice(&body);
+        let source = source_file("synthetic-dho", "bin");
+        fs::write(&source, dho).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "rigol-dho");
+        assert_eq!(meta[0] as usize, 4);
+        assert_eq!(meta[1] as usize, 2);
+        for i in 0..4 {
+            assert!((wave.y(0.0, i as f64) - (i + 1) as f64).abs() < 1e-6);
+            assert!((wave.y(1.0, i as f64) - 10.0 * (i + 1) as f64).abs() < 1e-6);
+        }
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn rigol_ds1000z_wfm_deinterleaves_channels_and_scales() {
+        let mut file_bytes = vec![0u8; 280 + 8];
+        put_bytes(&mut file_bytes, 0, &[0x01, 0xFF, 0xFF, 0xFF]);
+        put_bytes(&mut file_bytes, 8, b"DS1054Z");
+        put_bytes(&mut file_bytes, 28, b"00.04.04.SP4");
+        put_i64_le(&mut file_bytes, 72, 0);
+        file_bytes[88] = 0b0011; // CH1 + CH2
+        put_u32_le(&mut file_bytes, 116, 8);
+        put_f32_le(&mut file_bytes, 120, 0.25); // 250 MHz -> 4 ns/point
+        let ch1 = 124usize;
+        put_f32_le(&mut file_bytes, ch1 + 8, 2.0);
+        put_f32_le(&mut file_bytes, ch1 + 12, 0.0);
+        let ch2 = ch1 + 28;
+        put_f32_le(&mut file_bytes, ch2 + 8, 1.0);
+        put_f32_le(&mut file_bytes, ch2 + 12, 0.0);
+        put_u32_le(&mut file_bytes, 256, 0);
+        put_u32_le(&mut file_bytes, 260, 280);
+        // stride 2: first enabled CH1 lives in byte 1, second enabled CH2 in byte 0.
+        let rows: [[u8; 2]; 4] = [[127, 127], [117, 137], [127, 127], [117, 137]];
+        for (i, [b0, b1]) in rows.iter().enumerate() {
+            file_bytes[280 + i * 2] = *b0;
+            file_bytes[280 + i * 2 + 1] = *b1;
+        }
+        let source = source_file("synthetic-ds1000z", "wfm");
+        fs::write(&source, file_bytes).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "ds1000z");
+        assert_eq!(meta[0] as usize, 4);
+        assert_eq!(meta[1] as usize, 2);
+        // CH1: (raw-127)*2/20 - 0 + 2; CH2: (raw-127)*1/20 - 0 + 1.
+        let ch1_vals = [2.0, 3.0, 2.0, 3.0];
+        let ch2_vals = [1.0, 0.5, 1.0, 0.5];
+        for i in 0..4 {
+            assert!((wave.y(0.0, i as f64) - ch1_vals[i]).abs() < 1e-5);
+            assert!((wave.y(1.0, i as f64) - ch2_vals[i]).abs() < 1e-5);
+        }
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 0.004).abs() < 1e-6);
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn rigol_ds1000e_wfm_scales_both_channels() {
+        let mut file_bytes = vec![0u8; 276 + 8];
+        put_bytes(&mut file_bytes, 0, &[0xA5, 0xA5, 0x00, 0x00]);
+        put_u32_le(&mut file_bytes, 28, 4);
+        file_bytes[49] = 1;
+        file_bytes[73] = 1;
+        put_f32_le(&mut file_bytes, 34 + 10, 1.0);
+        put_f32_le(&mut file_bytes, 58 + 10, 1.0);
+        put_i32_le(&mut file_bytes, 34 + 18, 250_000);
+        put_i32_le(&mut file_bytes, 58 + 18, 500_000);
+        put_f32_le(&mut file_bytes, 100, 1_000_000.0);
+        put_u32_le(&mut file_bytes, 232, 4);
+        put_bytes(&mut file_bytes, 276, &[125, 115, 135, 125]);
+        put_bytes(&mut file_bytes, 280, &[125, 130, 120, 125]);
+        let source = source_file("synthetic-ds1000e", "wfm");
+        fs::write(&source, file_bytes).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "ds1000e");
+        assert_eq!(meta[0] as usize, 4);
+        assert_eq!(meta[1] as usize, 2);
+        for i in 0..4 {
+            assert!((wave.y(0.0, i as f64) - [0.0, 0.1, -0.1, 0.0][i]).abs() < 1e-5);
+            assert!((wave.y(1.0, i as f64) - [0.0, -0.1, 0.1, 0.0][i]).abs() < 1e-5);
+        }
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 1.0).abs() < 1e-6);
+        let _ = fs::remove_file(source);
+    }
+
+    // Siglent format builders ported from the documented binary layouts.
+    fn sig_scaled16(value: f64, magnitude: u32, unit: u32) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        put_f64_le(&mut out, 0, value);
+        put_u32_le(&mut out, 8, magnitude);
+        put_u32_le(&mut out, 12, unit);
+        out
+    }
+    fn sig_scaled40(value: f64, magnitude: u32, basic_unit: u32) -> [u8; 40] {
+        let mut out = [0u8; 40];
+        put_f64_le(&mut out, 0, value);
+        put_u32_le(&mut out, 8, magnitude);
+        for i in 0..7 {
+            let v = match i {
+                0 => basic_unit,
+                1 => 1,
+                2 => 1,
+                4 => 1,
+                6 => 1,
+                _ => 0,
+            };
+            put_u32_le(&mut out, 12 + i * 4, v);
+        }
+        out
+    }
+    fn sig_scaled16x4(value: f64, mag: u32, unit: u32) -> Vec<u8> {
+        (0..4).flat_map(|_| sig_scaled16(value, mag, unit)).collect()
+    }
+    fn sig_scaled40x4(value: f64, mag: u32, unit: u32) -> Vec<u8> {
+        (0..4).flat_map(|_| sig_scaled40(value, mag, unit)).collect()
+    }
+    fn sig_ascii(text: &str, size: usize) -> Vec<u8> {
+        let mut out = vec![0u8; size];
+        let bytes = text.as_bytes();
+        put_bytes(&mut out, 0, &bytes[..bytes.len().min(size)]);
+        out
+    }
+    fn sig_build(revision: &str) -> Vec<u8> {
+        let analog = [128u8, 153, 103, 128];
+        let analog_v4 = [128u8, 158, 98, 128];
+        let analog16: [u8; 8] = [0x00, 0x80, 0x1E, 0x80, 0xE2, 0x7F, 0x00, 0x80];
+        match revision {
+            "v0_1" => {
+                let mut b = vec![0u8; 0x8A60 + 4];
+                put_i32_le(&mut b, 0x44, 1);
+                put_bytes(&mut b, 0x90, &sig_scaled16(1.0, 8, 0));
+                put_bytes(&mut b, 0xA0, &sig_scaled16(0.0, 8, 0));
+                put_bytes(&mut b, 0xA84, &sig_scaled16(1.0, 6, 14));
+                put_bytes(&mut b, 0xA94, &sig_scaled16(0.0, 8, 14));
+                put_u32_le(&mut b, 0xAA4, 4);
+                put_bytes(&mut b, 0xAA8, &sig_scaled16(1.0, 10, 15));
+                put_bytes(&mut b, 0x8A60, &analog);
+                b
+            }
+            "v0_2" => {
+                let mut b = vec![0u8; 0x932C + 4];
+                put_i32_le(&mut b, 0x44, 1);
+                put_bytes(&mut b, 0xB4, &sig_scaled16(1.0, 8, 0));
+                put_bytes(&mut b, 0xC4, &sig_scaled16(0.0, 8, 0));
+                put_bytes(&mut b, 0xDB8, &sig_scaled16(1.0, 6, 14));
+                put_bytes(&mut b, 0xDC8, &sig_scaled16(0.0, 8, 14));
+                put_u32_le(&mut b, 0xDD8, 4);
+                put_bytes(&mut b, 0xDDC, &sig_scaled16(1.0, 10, 15));
+                put_bytes(&mut b, 0x932C, &analog);
+                b
+            }
+            "v1" => {
+                let mut b = vec![0u8; 0x800 + 4];
+                put_i32_le(&mut b, 0x00, 1);
+                put_bytes(&mut b, 0x10, &sig_scaled16x4(1.0, 8, 0));
+                put_bytes(&mut b, 0x50, &sig_scaled16x4(0.0, 8, 0));
+                put_bytes(&mut b, 0xD4, &sig_scaled16(1.0, 6, 14));
+                put_bytes(&mut b, 0xE4, &sig_scaled16(0.0, 8, 14));
+                put_u32_le(&mut b, 0xF4, 4);
+                put_bytes(&mut b, 0xF8, &sig_scaled16(1.0, 10, 15));
+                put_bytes(&mut b, 0x800, &analog);
+                b
+            }
+            "v2" => {
+                let mut b = vec![0u8; 0x800 + 4];
+                put_u32_le(&mut b, 0, 2);
+                put_i32_le(&mut b, 0x04, 1);
+                put_bytes(&mut b, 0x14, &sig_scaled40x4(1.0, 8, 0));
+                put_bytes(&mut b, 0xB4, &sig_scaled40x4(0.0, 8, 0));
+                put_bytes(&mut b, 0x198, &sig_scaled40(1.0, 6, 0));
+                put_bytes(&mut b, 0x1C0, &sig_scaled40(0.0, 8, 0));
+                put_u32_le(&mut b, 0x1E8, 4);
+                put_bytes(&mut b, 0x1EC, &sig_scaled40(1.0, 10, 7));
+                put_bytes(&mut b, 0x240, &[0u8; 32]);
+                b[0x260] = 0;
+                put_bytes(&mut b, 0x800, &analog);
+                b
+            }
+            "v3" => {
+                let mut b = vec![0u8; 0x800 + 8];
+                put_u32_le(&mut b, 0, 3);
+                put_i32_le(&mut b, 0x04, 1);
+                put_bytes(&mut b, 0x14, &sig_scaled40x4(1.0, 8, 0));
+                put_bytes(&mut b, 0xB4, &sig_scaled40x4(0.0, 8, 0));
+                put_bytes(&mut b, 0x198, &sig_scaled40(1.0, 6, 0));
+                put_bytes(&mut b, 0x1C0, &sig_scaled40(2.0, 6, 0));
+                put_u32_le(&mut b, 0x1E8, 4);
+                put_bytes(&mut b, 0x1EC, &sig_scaled40(1.0, 10, 7));
+                put_bytes(&mut b, 0x240, &[0u8; 32]);
+                b[0x260] = 1;
+                b[0x261] = 0;
+                put_i32_le(&mut b, 0x268, 10);
+                put_i32_le(&mut b, 0x26C, 30);
+                put_i32_le(&mut b, 0x270, 30);
+                put_i32_le(&mut b, 0x274, 30);
+                put_i32_le(&mut b, 0x278, 30);
+                put_bytes(&mut b, 0x800, &analog16);
+                b
+            }
+            "v4" => {
+                let mut b = vec![0u8; 0x1000 + 4];
+                put_u32_le(&mut b, 0, 4);
+                put_u32_le(&mut b, 4, 0x1000);
+                put_i32_le(&mut b, 0x08, 1);
+                put_bytes(&mut b, 0x18, &sig_scaled40x4(1.0, 8, 0));
+                put_bytes(&mut b, 0xB8, &sig_scaled40x4(0.0, 8, 0));
+                put_bytes(&mut b, 0x19C, &sig_scaled40(1.0, 6, 0));
+                put_bytes(&mut b, 0x1C4, &sig_scaled40(2.0, 6, 0));
+                put_u32_le(&mut b, 0x1EC, 4);
+                put_bytes(&mut b, 0x1F0, &sig_scaled40(1.0, 10, 7));
+                for i in 0..4 {
+                    put_f64_le(&mut b, 0x244 + i * 8, 1.0);
+                }
+                b[0x264] = 0;
+                b[0x265] = 0;
+                put_i32_le(&mut b, 0x26C, 10);
+                for i in 0..4 {
+                    put_i32_le(&mut b, 0x270 + i * 4, 30);
+                }
+                put_bytes(&mut b, 0x1000, &analog_v4);
+                b
+            }
+            "v5" => {
+                let mut b = vec![0u8; 0x1BA2];
+                put_u32_le(&mut b, 0, 5);
+                put_i32_le(&mut b, 0x76, 1);
+                put_bytes(&mut b, 0xAB, &sig_scaled16(1.0, 8, 0));
+                put_bytes(&mut b, 0xBC, &sig_scaled16(0.0, 8, 0));
+                put_bytes(&mut b, 0x1B68, &sig_scaled16(1.0, 6, 14));
+                put_bytes(&mut b, 0x1B78, &sig_scaled16(0.0, 8, 14));
+                put_u32_le(&mut b, 0x1B88, 4);
+                put_bytes(&mut b, 0x1B92, &sig_scaled16(1.0, 10, 15));
+                put_bytes(&mut b, 0x800, &analog);
+                b
+            }
+            "v6" => {
+                let mut b = Vec::new();
+                b.extend_from_slice(&put_pack_v6_file_header());
+                b.extend_from_slice(&put_pack_v6_waveform_header());
+                b.extend_from_slice(&analog);
+                b
+            }
+            _ => unreachable!(),
+        }
+    }
+    fn put_pack_v6_file_header() -> [u8; 108] {
+        let mut b = [0u8; 108];
+        put_u32_le(&mut b, 0, 6);
+        put_u16_le(&mut b, 4, 108);
+        put_u16_le(&mut b, 6, 0);
+        put_bytes(&mut b, 8, &sig_ascii("SDS1002X-E", 32));
+        put_bytes(&mut b, 40, &sig_ascii("SN000001", 32));
+        put_bytes(&mut b, 72, &sig_ascii("V1.3.27", 32));
+        put_u32_le(&mut b, 104, 1);
+        b
+    }
+    fn put_pack_v6_waveform_header() -> [u8; 264] {
+        let mut b = [0u8; 264];
+        put_u32_le(&mut b, 0, 0);
+        put_u32_le(&mut b, 4, 264);
+        put_u32_le(&mut b, 8, 0);
+        put_u16_le(&mut b, 12, 0);
+        put_u16_le(&mut b, 14, 1);
+        put_bytes(&mut b, 16, &sig_ascii("CH1", 16));
+        put_f64_le(&mut b, 80, 1e-6);
+        put_f64_le(&mut b, 104, 1e-6);
+        put_f64_le(&mut b, 160, 1.0);
+        put_f64_le(&mut b, 176, 128.0);
+        put_f64_le(&mut b, 184, 0.04);
+        put_u32_le(&mut b, 240, 0);
+        put_u32_le(&mut b, 244, 0);
+        put_u64_le(&mut b, 248, 4);
+        put_u64_le(&mut b, 256, 4);
+        b
+    }
+
+    #[test]
+    fn siglent_all_documented_bin_revisions_import() {
+        for revision in ["v0_1", "v0_2", "v1", "v2", "v3", "v4", "v5", "v6"] {
+            let ext = if revision == "v4" { "dat" } else { "bin" };
+            let source = source_file(&format!("siglent-{revision}"), ext);
+            fs::write(&source, sig_build(revision)).unwrap();
+            let (meta, mut wave) = convert_and_open(&source, &format!("siglent-{revision}"));
+            assert_eq!(meta[0] as usize, 4, "{revision} rows");
+            assert_eq!(meta[1] as usize, 1, "{revision} channels");
+            for (i, want) in [0.0, 1.0, -1.0, 0.0].iter().enumerate() {
+                let got = wave.y(0.0, i as f64);
+                assert!(
+                    (got - want).abs() < 1e-4,
+                    "{revision} sample {i}: got {got}, want {want}"
+                );
+            }
+            let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+            assert!((dt_us - 1.0).abs() < 1e-6, "{revision} dt_us={dt_us}");
+            let _ = fs::remove_file(source);
+        }
+    }
+
+    #[test]
+    fn rohde_schwarz_rtp_xml_and_payload_import() {
+        let metadata = source_file("rs-meta", "bin");
+        let payload_path = format!("{}.Wfm.bin", &metadata.to_string_lossy()[..metadata.to_string_lossy().len() - 4]);
+        let xml = r#"<?xml version="1.0" standalone="no"?>
+<Database FWVersion="4.80.1.0" SaveItemType="Data">
+  <Group>
+    <Prop Name="SignalFormat" Value="eRS_SIGNAL_FORMAT_FLOAT"/>
+    <Prop Name="TraceType" Value="eRS_TRACE_TYPE_NORMAL"/>
+    <Prop Name="NumberOfAcquisitions" Value="1"/>
+    <Prop Name="RecordLength" Value="4"/>
+    <Prop Name="SignalHardwareRecordLength" Value="6"/>
+    <Prop Name="LeadingSettlingSamples" Value="1"/>
+    <Prop Name="XStart" Value="-2e-6"/>
+    <Prop Name="XStop" Value="2e-6"/>
+    <Prop Name="Source" Value="eRS_SIGNAL_SOURCE_CH1_TR1"/>
+    <Prop Name="MultiChannelExport" Value="eRS_ONOFF_OFF"/>
+  </Group>
+</Database>"#;
+        fs::write(&metadata, xml).unwrap();
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&4u32.to_le_bytes());
+        payload.extend_from_slice(&6u32.to_le_bytes());
+        for v in [99.0f32, 1.0, 2.0, 3.0, 4.0, 88.0] {
+            payload.extend_from_slice(&v.to_le_bytes());
+        }
+        fs::write(&payload_path, payload).unwrap();
+        let (meta, mut wave) = convert_and_open(&metadata, "rs");
+        assert_eq!(meta[0] as usize, 4);
+        for (i, want) in [1.0, 2.0, 3.0, 4.0].iter().enumerate() {
+            assert!((wave.y(0.0, i as f64) - want).abs() < 1e-5);
+        }
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 1.0).abs() < 1e-6);
+        let _ = fs::remove_file(metadata);
+        let _ = fs::remove_file(payload_path);
+    }
+
+    #[test]
+    fn yokogawa_wfm_and_hdr_wvf_import() {
+        // Single-file ASCII-header .wfm.
+        let mut yoko = b"YOKOGAWA WFM\nHDR NR_PT:4,PT_O:2,XIN:5e-9,YMU:0.5,YOF:-0.25,BIT:32,BYT:4,\n".to_vec();
+        for v in [0.0f32, 1.0, -2.0, 4.0] {
+            yoko.extend_from_slice(&v.to_le_bytes());
+        }
+        let source = source_file("synthetic-yoko", "wfm");
+        fs::write(&source, yoko).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "yokogawa-wfm");
+        assert_eq!(meta[0] as usize, 4);
+        for (i, want) in [-0.25, 0.25, -1.25, 1.75].iter().enumerate() {
+            assert!((wave.y(0.0, i as f64) - want).abs() < 1e-5);
+        }
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 0.005).abs() < 1e-9);
+        let _ = fs::remove_file(source);
+
+        // Two-file .hdr + .wvf.
+        let hdr = source_file("synthetic-yoko", "hdr");
+        let wvf = hdr.with_extension("wvf");
+        let hdr_text = "$PublicInfo\nFormatVersion 1.11\nModel DL1640\nEndian Big\nDataFormat TRACE\nGroupNumber 1\nTraceTotalNumber 2\nDataOffset 0\n$Group1\nTraceNumber 2\nBlockNumber 1\nTraceName CH1 CH2\nBlockSize 4 4\nVResolution 0.1 0.5\nVOffset 0.0 -1.0\nVDataType IS2 IS2\nHResolution 1e-6 1e-6\nHOffset 0.0 0.0\n";
+        fs::write(&hdr, hdr_text).unwrap();
+        let mut wvf_bytes = Vec::new();
+        for v in [100i16, 200, 300, 400, 10, 20, 30, 40] {
+            wvf_bytes.extend_from_slice(&v.to_be_bytes());
+        }
+        fs::write(&wvf, wvf_bytes).unwrap();
+        let (meta, mut wave) = convert_and_open(&hdr, "yokogawa-hdr");
+        assert_eq!(meta[0] as usize, 4);
+        assert_eq!(meta[1] as usize, 2);
+        for i in 0..4 {
+            assert!((wave.y(0.0, i as f64) - 10.0 * (i + 1) as f64).abs() < 1e-4);
+            assert!((wave.y(1.0, i as f64) - (4.0 + 5.0 * i as f64)).abs() < 1e-4);
+        }
+        let _ = fs::remove_file(hdr);
+        let _ = fs::remove_file(wvf);
+    }
+
+    #[test]
+    fn semicolon_csv_with_decimal_comma_imports() {
+        let source = source_file("euro", "csv");
+        let text = "Model;RTB2004\nTime (s);CH1 (V);CH2 (V)\n0,000;1,500;-2,250\n0,001;2,500;-1,250\n0,002;3,500;-0,250\n0,003;4,500;0,750\n";
+        fs::write(&source, text).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "euro-csv");
+        assert_eq!(meta[0] as usize, 4);
+        assert_eq!(meta[1] as usize, 2);
+        for (i, want) in [1.5, 2.5, 3.5, 4.5].iter().enumerate() {
+            assert!((wave.y(0.0, i as f64) - want).abs() < 1e-6);
+        }
+        for (i, want) in [-2.25, -1.25, -0.25, 0.75].iter().enumerate() {
+            assert!((wave.y(1.0, i as f64) - want).abs() < 1e-6);
+        }
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn rigol_ds2000_and_ds4000_wfm_parse() {
+        // DS2000 (412-byte header, a5 a5 38 00).
+        let mut ds2k = vec![0u8; 504];
+        put_bytes(&mut ds2k, 0, &[0xA5, 0xA5, 0x38, 0x00]);
+        put_bytes(&mut ds2k, 4, b"DS2072A");
+        put_f32_le(&mut ds2k, 96, 1_000_000.0);
+        put_u32_le(&mut ds2k, 68, 500);
+        put_u32_le(&mut ds2k, 244, 4);
+        put_u32_le(&mut ds2k, 248, 0);
+        put_u32_le(&mut ds2k, 252, 4);
+        ds2k[124] = 1; // enabled_temp
+        put_f32_le(&mut ds2k, 124 + 8, 2.0);
+        put_bytes(&mut ds2k, 500, &[127, 117, 137, 127]);
+        let source = source_file("synthetic-ds2000", "wfm");
+        fs::write(&source, ds2k).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "ds2000");
+        assert_eq!(meta[0] as usize, 4);
+        for (i, want) in [0.0, -0.8, 0.8, 0.0].iter().enumerate() {
+            assert!((wave.y(0.0, i as f64) - want).abs() < 1e-5, "ds2k i={i}");
+        }
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 1.0).abs() < 1e-6);
+        let _ = fs::remove_file(source);
+
+        // DS4000 (603-byte metadata, a5 a5 38 00, model DS4xxx).
+        let mut ds4k = vec![0u8; 644];
+        put_bytes(&mut ds4k, 0, &[0xA5, 0xA5, 0x38, 0x00]);
+        put_bytes(&mut ds4k, 4, b"DS4024");
+        ds4k[64] = 0x01; // CH1 enabled mask
+        put_u32_le(&mut ds4k, 68, 640);
+        put_f32_le(&mut ds4k, 100, 1_000_000.0);
+        put_u32_le(&mut ds4k, 268, 4);
+        put_i64_le(&mut ds4k, 568, 0);
+        ds4k[124] = 1;
+        put_f32_le(&mut ds4k, 124 + 8, 3.2); // /32 => 0.1 V/count
+        put_bytes(&mut ds4k, 640, &[127, 117, 137, 127]);
+        let source = source_file("synthetic-ds4000", "wfm");
+        fs::write(&source, ds4k).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "ds4000");
+        assert_eq!(meta[0] as usize, 4);
+        for (i, want) in [0.0, -1.0, 1.0, 0.0].iter().enumerate() {
+            assert!((wave.y(0.0, i as f64) - want).abs() < 1e-5, "ds4k i={i}");
+        }
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn rigol_dho_wfm_decompresses_metadata_and_calibrates_samples() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write as _;
+
+        let mut content = vec![0u8; 46];
+        put_i64_le(&mut content, 1, 7_500_000_000); // 0.01 V/count (DHO1000 scale / 7.5e11)
+        put_i64_le(&mut content, 38, 0); // v_center = 0
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&content).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let raw_len = 64usize;
+        assert!(compressed.len() <= raw_len);
+
+        let mut file_bytes = vec![0u8; 24]; // opaque file header
+        let mut bh = [0u8; 12];
+        put_u16_le(&mut bh, 0, 1); // block_id / CH1
+        put_u16_le(&mut bh, 2, 9); // DHO1000 channel params
+        put_u16_le(&mut bh, 4, 46); // decompressed size
+        put_u16_le(&mut bh, 6, compressed.len() as u16);
+        put_u16_le(&mut bh, 8, raw_len as u16);
+        file_bytes.extend_from_slice(&bh);
+        let mut raw_block = vec![0u8; raw_len];
+        put_bytes(&mut raw_block, 0, &compressed);
+        file_bytes.extend_from_slice(&raw_block);
+        file_bytes.extend_from_slice(&[0u8; 12]); // terminator block
+        file_bytes.extend_from_slice(&[0u8; 80]); // zero padding before data section
+        let mut dh = [0u8; 40];
+        put_u64_le(&mut dh, 0, 4);
+        put_u32_le(&mut dh, 16, 100); // 100 ticks * 10 ns = 1 us
+        put_u32_le(&mut dh, 24, 4);
+        file_bytes.extend_from_slice(&dh);
+        for sample in [32768u16, 32778, 32758, 32768] {
+            file_bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let bytes = file_bytes;
+        // Sanity: DHO proprietary .wfm magic is 02 00 00 00.
+        // The leading 24-byte header is opaque; set the signature used for detection.
+        let mut bytes = bytes;
+        bytes[0] = 0x02;
+        let source = source_file("synthetic-dho-wfm", "bin");
+        fs::write(&source, bytes).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "dho-wfm");
+        assert_eq!(meta[0] as usize, 4);
+        assert_eq!(meta[1] as usize, 1);
+        for (i, want) in [0.0, 0.1, -0.1, 0.0].iter().enumerate() {
+            assert!((wave.y(0.0, i as f64) - want).abs() < 1e-4, "i={i}");
+        }
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 1.0).abs() < 1e-6);
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn rohde_schwarz_multichannel_int16_scaling() {
+        let metadata = source_file("rs-multi", "bin");
+        let payload_path = format!(
+            "{}.Wfm.bin",
+            &metadata.to_string_lossy()[..metadata.to_string_lossy().len() - 4]
+        );
+        let xml = r#"<?xml version="1.0"?>
+<Database FWVersion="4.80.1.0" SaveItemType="Data">
+  <Group>
+    <Prop Name="SignalFormat" Value="eRS_SIGNAL_FORMAT_INT16BIT"/>
+    <Prop Name="TraceType" Value="eRS_TRACE_TYPE_NORMAL"/>
+    <Prop Name="NumberOfAcquisitions" Value="1"/>
+    <Prop Name="RecordLength" Value="4"/>
+    <Prop Name="SignalHardwareRecordLength" Value="4"/>
+    <Prop Name="LeadingSettlingSamples" Value="0"/>
+    <Prop Name="XStart" Value="-2e-6"/>
+    <Prop Name="XStop" Value="2e-6"/>
+    <Prop Name="MultiChannelExport" Value="eRS_ONOFF_ON"/>
+    <Prop Name="MultiChannelExportState" I_0="eRS_ONOFF_ON" I_1="eRS_ONOFF_ON" I_2="eRS_ONOFF_OFF" I_3="eRS_ONOFF_OFF"/>
+    <Prop Name="MultiChannelSource" I_0="eRS_SIGNAL_SOURCE_CH1_TR1" I_1="eRS_SIGNAL_SOURCE_CH2_TR1" I_2="eRS_SIGNAL_SOURCE_NONE" I_3="eRS_SIGNAL_SOURCE_NONE"/>
+    <Prop Name="MultiChannelVerticalScale" StepFactor="10" I_0="1" I_1="2" I_2="0" I_3="0"/>
+    <Prop Name="MultiChannelVerticalPosition" I_0="0" I_1="0" I_2="0" I_3="0"/>
+    <Prop Name="MultiChannelVerticalOffset" I_0="0" I_1="0" I_2="0" I_3="0"/>
+    <Prop Name="NofQuantisationLevels" Value="100"/>
+  </Group>
+</Database>"#;
+        fs::write(&metadata, xml).unwrap();
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&1u32.to_le_bytes()); // int16 format code
+        payload.extend_from_slice(&4u32.to_le_bytes()); // hardware record length
+        for value in [0i16, 0, 10, 10, 20, 20, 30, 30] {
+            payload.extend_from_slice(&value.to_le_bytes());
+        }
+        fs::write(&payload_path, payload).unwrap();
+        let (meta, mut wave) = convert_and_open(&metadata, "rs-multi");
+        assert_eq!(meta[0] as usize, 4);
+        assert_eq!(meta[1] as usize, 2);
+        for i in 0..4 {
+            assert!((wave.y(0.0, i as f64) - i as f64).abs() < 1e-5, "ch1 i={i}");
+            assert!((wave.y(1.0, i as f64) - 2.0 * i as f64).abs() < 1e-5, "ch2 i={i}");
+        }
+        let _ = fs::remove_file(metadata);
+        let _ = fs::remove_file(payload_path);
+    }
+
+    #[test]
+    fn tektronix_isf_envelope_mode_averages_min_max_pairs() {
+        let samples: [i16; 4] = [-10, 10, 20, 40];
+        let mut payload = Vec::new();
+        payload.extend_from_slice(
+            b":WFMP:BYT_N 2;BIT_N 16;BN_F RI;BYT_O MSB;NR_P 2;PT_F ENV;XIN 1E-6;XZE 0;PT_O 0;YMU 0.1;YOF 0;YZE 0;:CURV ",
+        );
+        let curve_len = (samples.len() * 2).to_string();
+        payload.push(b'#');
+        payload.push(b'0' + curve_len.len() as u8);
+        payload.extend_from_slice(curve_len.as_bytes());
+        for sample in samples {
+            payload.extend_from_slice(&sample.to_be_bytes());
+        }
+        let source = source_file("synthetic-env", "dat");
+        fs::write(&source, payload).unwrap();
+        let (meta, mut wave) = convert_and_open(&source, "isf-env");
+        assert_eq!(meta[0] as usize, 2);
+        assert!((wave.y(0.0, 0.0) - 0.0).abs() < 1e-5);
+        assert!((wave.y(0.0, 1.0) - 3.0).abs() < 1e-5);
+        let dt_us = wave.time_at(1).unwrap() - wave.time_at(0).unwrap();
+        assert!((dt_us - 2.0).abs() < 1e-6);
+        let _ = fs::remove_file(source);
+    }
+
+    #[test]
+    fn trace_smoothing_preserves_waveform_shape_and_points() {
+        let mut text = String::from("time_us,ch1_V\n0,0\n1,10\n2,0\n");
+        let (csv, wfm) = convert_text("smooth-raw", text.as_bytes()).unwrap();
+        let mut wave = open_test_wave(&wfm);
+        let span = wave.header.span;
+        let raw = wave
+            .trace(0.0, vec![0.0, span, -1.0, 1.0, 0.0, 0.0, 100.0, 200.0, 1.0, 0.0])
+            .unwrap();
+        let smooth = wave
+            .trace(0.0, vec![0.0, span, -1.0, 1.0, 0.0, 0.0, 100.0, 200.0, 1.0, 1.0])
+            .unwrap();
+        assert!(raw.contains("L50 -900"), "raw={raw}");
+        assert!(smooth.contains("C") && smooth.contains(" 50 -900"), "smooth={smooth}");
+        assert!(!smooth.contains(" -400"), "smooth moved the peak: {smooth}");
+        assert_ne!(raw, smooth);
+        // Smoothing is display-only: sample data and measurements stay exact.
+        assert!((wave.y(0.0, 1.0) - 10.0).abs() < 1e-6);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+
+        text.clear();
+        text.push_str("time_us,ch1_V\n");
+        for i in 0..1000 {
+            let value = if i % 2 == 0 { 0.0 } else { 1.0 };
+            text.push_str(&format!("{}, {value}\n", i * 10));
+        }
+        let (csv, wfm) = convert_text("smooth-columns", text.as_bytes()).unwrap();
+        let mut wave = open_test_wave(&wfm);
+        let span = wave.header.span;
+        let raw = wave
+            .trace(0.0, vec![0.0, span, -1.0, 2.0, 0.0, 0.0, 200.0, 100.0, 1.0, 0.0])
+            .unwrap();
+        let smooth = wave
+            .trace(0.0, vec![0.0, span, -1.0, 2.0, 0.0, 0.0, 200.0, 100.0, 1.0, 1.0])
+            .unwrap();
+        // Dense M4 envelope views must keep their exact min/max geometry.
+        assert_eq!(raw, smooth);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+    }

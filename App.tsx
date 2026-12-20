@@ -29,7 +29,18 @@ const DEFAULT_STORAGE_DIR = (() => {
 })();
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const WAVE_EXTENSIONS = [".csv", ".tsv", ".txt"];
+const WAVE_EXTENSIONS = [
+  ".csv",
+  ".tsv",
+  ".txt",
+  ".isf",
+  ".wfm",
+  ".trc",
+  ".000",
+  ".bin",
+  ".hdr",
+  ".wvf",
+];
 const isWaveTextName = (name: string) => WAVE_EXTENSIONS.some((ext) => name.toLowerCase().endsWith(ext));
 
 function App() {
@@ -224,7 +235,7 @@ function App() {
       }
     };
     try {
-      const conversion = WaveFiles.convertCsv(task.sourcePath, task.destPath);
+      const conversion = WaveFiles.convertWave(task.sourcePath, task.destPath);
       tick();
       timer = setInterval(tick, 120);
       await conversion;
@@ -271,7 +282,7 @@ function App() {
       const uploadedAt = Date.now();
       let nativePaths: string[] | null | undefined;
       try {
-        nativePaths = await WaveFiles.pickCsvFiles();
+        nativePaths = await WaveFiles.pickWaveFiles();
       } catch {
         // Headless/unsupported desktop dialogs fall back to the byte picker.
         nativePaths = undefined;
@@ -280,10 +291,6 @@ function App() {
         if (!nativePaths || nativePaths.length === 0) return;
         for (const sourcePath of nativePaths) {
           const name = basename(sourcePath);
-          if (!isWaveTextName(name)) {
-            errors.push(t("app.parse.error", { name: sourcePath, error: t("app.error.csvOnly") }));
-            continue;
-          }
           const destPath = waveCachePath(join(dir, name));
           let size = 0;
           try {
@@ -307,7 +314,6 @@ function App() {
         const picked = await Picker.pickFiles({
           multiple: true,
           limit: 20,
-          filters: [{ name: t("app.picker.csvFilter"), extensions: ["csv", "tsv", "txt"] }],
         });
         if (!picked.length) return;
         for (const item of picked) {
@@ -316,10 +322,6 @@ function App() {
             continue;
           }
           const name = basename(item.name);
-          if (!isWaveTextName(name)) {
-            errors.push(t("app.parse.error", { name: item.name, error: t("app.error.csvOnly") }));
-            continue;
-          }
           const file = item.file;
           const csvPath = join(dir, name);
           const destPath = waveCachePath(csvPath);
@@ -416,7 +418,11 @@ function App() {
       notice.set({ kind: "error", text: t("app.file.nameRequired") });
       return;
     }
-    const nextName = raw.toLowerCase().endsWith(".csv") ? raw : `${raw}.csv`;
+    const dot = file.name.lastIndexOf(".");
+    const currentExt =
+      WAVE_EXTENSIONS.find((ext) => file.name.toLowerCase().endsWith(ext)) ??
+      (dot > 0 ? file.name.slice(dot) : ".csv");
+    const nextName = isWaveTextName(raw) ? raw : `${raw}${currentExt}`;
     if (nextName === "." || nextName === ".." || /[\\/]/.test(nextName)) {
       notice.set({ kind: "error", text: t("app.file.nameInvalid") });
       return;
@@ -534,9 +540,7 @@ function App() {
       const report = await buildBatchReport(
         list.map((file) => ({
           name: file.name,
-          path: file.path.endsWith(".wfm") || file.path.toLowerCase().endsWith(".csv") || file.path.toLowerCase().endsWith(".tsv") || file.path.toLowerCase().endsWith(".txt")
-            ? file.path
-            : waveCachePath(file.path),
+          path: waveCachePath(file.path),
         })),
       );
       if (!report.files) {

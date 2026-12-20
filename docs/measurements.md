@@ -4,8 +4,25 @@
 
 ## 1. 导入与单位
 
-- 支持文本波形文件：`.csv`、`.tsv`、`.txt`。UTF-8、UTF-8 BOM、UTF-16 LE/BE（带 BOM，最大 128 MiB）可解析；GB18030 文件中的 ASCII 数字与分隔符同样可读。
-- 分隔符自动检测：逗号、分号、Tab；三种都不存在时按空白字符分隔。
+### 1.1 支持的波形格式
+
+导入格式按文件内容自动识别（魔数/块结构/文本布局），不依赖扩展名；文件选择器允许选择任意文件，无法识别时返回明确的格式错误。配对格式（Rohde & Schwarz 的 `.bin` + `.Wfm.bin`、Yokogawa 的 `.hdr` + `.wvf`）仍依赖约定的配对文件名定位同目录数据。
+
+- **文本波形**：`.csv`、`.tsv`、`.txt`。UTF-8、UTF-8 BOM、UTF-16 LE/BE（带 BOM，最大 128 MiB）可解析；GB18030 文件中的 ASCII 数字与分隔符同样可读。分号分隔的欧洲导出支持小数逗号（如 `1,234E-3`）。
+- **Tektronix**：`.isf`（ISF 二进制，长/短字段名，8/16/32/64 位整数、ENV 包络取 min/max 平均）；`.wfm`（WFM#001/#002/#003 大/小端与旧版 `LLWFM`，YT 单通道；FastFrame 导入首帧）。
+- **Keysight / Agilent**：`.bin`（AG01/AG03/AG10；float32 模拟记录；Peak Detect 的 max/min 两缓冲区取平均；分段/历史捕获在时间轴不一致时明确报错）。
+- **Teledyne LeCroy**：`.trc` / `.000`（LECROY_1_0 与 LECROY_2_3，8/16 位采样，大小端，自动跳过 SCPI 传输前缀并定位 `WAVEDESC`）。
+- **Rigol**：`.wfm`（DS1000Z、DS1000E/D、DS2000、DS4000；DHO800/DHO1000 专有块压缩格式）与 `.bin`（DHO800/DHO1000 RG03、MSO5000/7000/8000 RG01，float32）。DS6000/DS1000B/C 及 DS2000 交织捕获暂不支持。
+- **Siglent**：`.bin`（Binary Format V0.1、V0.2、V1.0–V6.0，含 V4.0 8/16 位与 zoom 记录；旧 SDS1000X/SDS2000X 平台格式明确拒绝）。
+- **Rohde & Schwarz**：`.bin` XML 元数据 + 同名 `.Wfm.bin` 数据（RTP/RTO/RTM；int8/int16/float32/XYDOUBLEFLOAT；单次采集；多采集/历史导出明确拒绝）。元数据文件与配对数据文件需位于同一目录。
+- **Yokogawa**：单文件 ASCII 头 `.wfm`（32 位浮点数据位于文件尾）；`.hdr` + `.wvf` 配对（DL/WE TRACE/BLOCK 布局，有/无符号整数或浮点采样，解析首组首块）。
+- **暂不支持**：`.xlsx`、`.mat`、`.psdata`、HDF5、交互式列映射对话框。FastFrame/序列采集的多个分段、Siglent 数学/数字通道、Keysight/R&S 历史分段等仅保留明确支持的主记录，或在无法保持单一公共时间轴时直接报错，不静默拼接。
+
+二进制格式的通道统一输出为内部伏特值；时间轴仍以第一条有效采样为 0（文件中的负起始时间被平移掉），采样单位换算为微秒后写入 `.wfm`。所有解析器都通过同一个分块写入器生成 `.wfm` 与 M4 min/max 金字塔，不把整份二进制文件读入内存。
+
+### 1.2 文本 CSV/TSV/TXT 规则
+
+- 分隔符自动检测：按出现行数优先选择逗号、分号、Tab；三种都不存在时按空白字符分隔。
 - 前 500 行用于识别表头、元数据与数据首行：取「连续 4 行数值列位置一致」且数值列最多、出现最早的位置作为数据起点；没有连续 4 行时取首条非元数据数值行。
 - 单位解析：时间列支持 `s`、`ms`、`µs`/`us`、`ns`、`ps`；电压列支持 `V`、`mV`、`µV`/`uV`、`kV`。单位可来自表头（`time_us,ch1_mV`）、独立单位行（`(s),(mV),(V)`）或 `Horizontal Units` / `Vertical Units` 元数据行。所有数据统一换算为秒（再转为微秒存储）与伏特，未标注时默认 `s` 与 `V`。
 - 时间轴以第一条有效数据行为 0，内部单位为微秒；不保留文件中的负起始时间。
@@ -16,7 +33,16 @@
   - `Model`、`Record Length`、`Scale`、`Offset`、`Atten`、`Trigger` 等元数据行会被跳过。
 - 拒绝导入：首列或前三列出现 `fft` / `spectrum` 标记；时间列或通道表头含 `freq`、`频率`、`Hz`（视为频谱导出）。
 - 容错：数据区内无法解析的字段记为无效（`invalid` 计数），该采样保留为 `NaN`，测量与频谱计算跳过非有限值；不静默排序、补点或重采样。时间非单调或存在缺点的文件不会被拒绝，分析时按采样间隔估计值（前两行时间差）处理，请自行核对原始波形。
-- 暂不支持：`.xlsx`、`.mat`、WFM/ISF 等二进制格式；交互式列映射对话框（列与单位自动推断，需特殊布局时请先整理为文本 CSV）。
+
+### 1.3 格式依据与验证
+
+- Tektronix：[官方 `tm_data_types`](https://github.com/tektronix/tm_data_types)（Apache-2.0）与官方 WFM 参考手册（`077-0220-11`）、ISF FAQ；官方示例 `AM_1Mhz.wfm` 已用于解析验证。
+- Keysight/Agilent：Keysight 官方 BIN 文件格式文档；[wavebin](https://github.com/sam210723/wavebin) 与 [RigolWFM](https://github.com/scottprahl/RigolWFM) 的 AGxx 规范及实测样本。
+- LeCroy：RigolWFM 中依据 LeCroy 2.3 WAVEDESC 模板整理的字段定义；真实 `lecroy_4.trc` / `trace1.000` 已用于验证。
+- Rigol：RigolWFM 的 KSY 定义与官方 DHO/MSO 手册；真实 DS1054Z、DS1102E、MSO5000 样本已用于验证。
+- Siglent：Siglent 官方应用笔记《How to Extract Data from the Binary File of SIGLENT Oscilloscope》及 RigolWFM 各版本定义。
+- R&S：RigolWFM RTP XML/`Wfm.bin` 规范；Yokogawa：RigolWFM 单文件 `.wfm` 与 DL/WE `.hdr`/`.wvf` 规范。
+- 所有格式均在 Rust `wave::formats` 中实现并有合成样本测试（见 `ext/waveform-viewer-native/src/wave/tests.rs`）。
 
 ## 2. 时域自动测量
 

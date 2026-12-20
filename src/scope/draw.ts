@@ -26,10 +26,11 @@ export interface WaveLanesContext {
   displayRange: () => [number, number] | null;
   currentRange: () => [number, number];
   interactive: () => boolean;
+  smooth: () => boolean;
 }
 
 export function drawWaveLanes(cx: CanvasRenderingContext2D, width: number, height: number, ctx: WaveLanesContext): void {
-  const { theme, meta, lanes, laneRanges, laneHeightsPx, laneAnim, displayRange, currentRange, interactive } = ctx;
+  const { theme, meta, lanes, laneRanges, laneHeightsPx, laneAnim, displayRange, currentRange, interactive, smooth } = ctx;
   if (!(width > 0) || !(height > 0)) return;
               const t = theme();
               const dark = isDark(t);
@@ -110,11 +111,12 @@ export function drawWaveLanes(cx: CanvasRenderingContext2D, width: number, heigh
                     width,
                     height: traceHeight,
                     density: pixelRatio() * (interactive() ? 0.25 : 1),
+                    smooth: smooth(),
                   });
                   if (!d) continue;
                   cx.strokeStyle = channelColor(channel, dark);
-                  // Scope-style crisp trace: 1.5 px single lane, 1.25 px when channels overlay.
-                  cx.lineWidth = laneChannels.length > 1 ? 1.25 : 1.5;
+                  // Slightly thicker traces when channels overlay so merged waveforms stay distinct.
+                  cx.lineWidth = laneChannels.length > 1 ? 1.8 : 1.5;
                   cx.stroke(new Path2D(d));
                 }
               }

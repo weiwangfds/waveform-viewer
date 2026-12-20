@@ -1,4 +1,5 @@
 import { expect, open, test, type App } from "nsh/test";
+import { stat } from "fs/promises";
 
 const STORAGE_DIR_KEY = "waveform-storage-dir";
 const TEST_WAVEFORM_DIR = "/Users/wangwei/Downloads";
@@ -300,6 +301,91 @@ test("uploaded waveform files are listed and open in the viewer", async () => {
   await app.press("id:back-home");
   await app.waitFor("id:home-screen", { timeout: 20_000 });
   expect(app.shows("id:wave-file-demo.csv")).toBe(true);
+});
+
+const makeIsfBytes = (): Uint8Array => {
+  const samples = [0, 100, 200, 300];
+  const header =
+    ':WFMP:BYT_N 2;BIT_N 16;BN_F RI;BYT_O MSB;NR_P 4;PT_F Y;XIN 1E-6;XZE 0;PT_O 0;YMU 0.01;YOF 0;YZE 0;:CURV ';
+  const count = String(samples.length * 2);
+  const headText = `${header}#${count.length}${count}`;
+  const data = new Uint8Array(headText.length + samples.length * 2);
+  for (let i = 0; i < headText.length; i++) data[i] = headText.charCodeAt(i);
+  let at = headText.length;
+  for (const sample of samples) {
+    data[at++] = (sample >> 8) & 0xff;
+    data[at++] = sample & 0xff;
+  }
+  return data;
+};
+
+test("auto-detects a misnamed Tektronix ISF export from file contents", async () => {
+  const dir = `/tmp/nsh-wave-isf-${Date.now()}`;
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1080,
+    height: 800,
+    locale: "zh-CN",
+    storage: { [STORAGE_DIR_KEY]: dir, "app-language": "zh-CN" },
+  });
+  await app.waitFor("id:home-screen", { timeout: 20_000 });
+  app.onPick(() => [{ name: "scope.dat", type: "application/octet-stream", data: makeIsfBytes() }]);
+
+  await app.press("id:upload-wave");
+  await app.waitUntil(() => app.shows("id:wave-file-scope.dat"), { timeout: 20_000 });
+  await app.press("id:wave-file-scope.dat");
+  await app.waitFor("id:scope-chart", { timeout: 20_000 });
+  await app.waitUntil(() => plotLabel(app).includes("视图"), { timeout: 20_000 });
+  expect(app.shows("id:scope-plot")).toBe(true);
+});
+
+const makeTekWfmBytes = (): Uint8Array => {
+  const bytes = new Uint8Array(1032);
+  const view = new DataView(bytes.buffer);
+  const ascii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) bytes[offset + i] = text.charCodeAt(i);
+  };
+  bytes[0] = 0x0f;
+  bytes[1] = 0x0f;
+  bytes[2] = 0x3a;
+  ascii(3, "WFM#003");
+  bytes[15] = 2;
+  view.setInt32(16, 1024, true);
+  ascii(40, "DPO7104");
+  view.setInt32(122, 2, true);
+  view.setFloat64(168, 0.01, true);
+  view.setFloat64(176, -1.0, true);
+  view.setInt32(168 + 72, 0, true);
+  view.setFloat64(488, 1e-6, true);
+  view.setUint32(504, 4, true);
+  view.setUint32(808 + 14, 0, true);
+  view.setUint32(808 + 18, 8, true);
+  view.setUint32(808 + 26, 8, true);
+  [100, 200, 300, 400].forEach((sample, index) => view.setInt16(1024 + index * 2, sample, true));
+  return bytes;
+};
+
+test("imports a source .wfm capture without colliding with the cache extension", async () => {
+  const dir = `/tmp/nsh-wave-source-wfm-${Date.now()}`;
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1080,
+    height: 800,
+    locale: "zh-CN",
+    storage: { [STORAGE_DIR_KEY]: dir, "app-language": "zh-CN" },
+  });
+  await app.waitFor("id:home-screen", { timeout: 20_000 });
+  app.onPick(() => [{ name: "scope.wfm", type: "application/octet-stream", data: makeTekWfmBytes() }]);
+
+  await app.press("id:upload-wave");
+  await app.waitUntil(() => app.shows("id:wave-file-scope.wfm"), { timeout: 20_000 });
+  await app.press("id:wave-file-scope.wfm");
+  await app.waitFor("id:scope-chart", { timeout: 20_000 });
+  await app.waitUntil(() => plotLabel(app).includes("视图"), { timeout: 20_000 });
+  expect(app.shows("id:scope-plot")).toBe(true);
+  // The source `.wfm` stays intact; its converted cache lives under a separate name.
+  expect((await stat(`${dir}/scope.wfm`)).size).toBe(1032);
+  expect((await stat(`${dir}/.waveforms/scope.wfm.wfm`)).size).toBeGreaterThan(0);
 });
 
 test("loads offline act.csv waveforms in stacked lanes with labels on the left", async () => {
@@ -682,6 +768,21 @@ test("AUTO setting enables per-channel auto voltage ranges and persists", async 
   await reopened.press("id:auto-range");
   expect(reopened.accessibility("id:auto-range")?.selected).toBe(false);
   await reopened.waitUntil(() => reopened.storage()["auto-range"] === "0");
+});
+
+test("waveform smoothing toggles from the toolbar and persists", async () => {
+  const app = await openScope();
+  expect(app.accessibility("id:smooth-toggle")?.selected).toBe(false);
+  await app.press("id:smooth-toggle");
+  expect(app.accessibility("id:smooth-toggle")?.selected).toBe(true);
+  await app.waitUntil(() => app.storage()["wave-smooth"] === "1");
+  expect(app.shows("id:scope-plot")).toBe(true);
+
+  const reopened = await openScope(app.storage());
+  await reopened.waitUntil(() => reopened.accessibility("id:smooth-toggle")?.selected === true);
+  await reopened.press("id:smooth-toggle");
+  expect(reopened.accessibility("id:smooth-toggle")?.selected).toBe(false);
+  await reopened.waitUntil(() => reopened.storage()["wave-smooth"] === "0");
 });
 
 test("box selection zooms into the selected time region", async () => {

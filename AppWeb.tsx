@@ -26,9 +26,6 @@ const FILE_META_KEY = "waveform-file-meta";
 installWebWaveBackend({ apiBase: API_BASE });
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const WAVE_EXTENSIONS = [".csv", ".tsv", ".txt"];
-const isWaveTextName = (name: string) => WAVE_EXTENSIONS.some((ext) => name.toLowerCase().endsWith(ext));
-
 type WebPickedFile = {
   id: string;
   name: string;
@@ -247,11 +244,6 @@ function AppWeb() {
     let saved = 0;
     for (const item of picked) {
       const name = item.name.split(/[\\/]/).pop() ?? item.name;
-      if (!isWaveTextName(name)) {
-        void host.call("waveform.releaseFile", { fileId: item.id }, { timeout: 1000 }).catch(() => {});
-        errors.push(t("app.parse.error", { name: item.name, error: t("app.error.csvOnly") }));
-        continue;
-      }
       if (config.maxUploadBytes > 0 && item.size > config.maxUploadBytes) {
         void host.call("waveform.releaseFile", { fileId: item.id }, { timeout: 1000 }).catch(() => {});
         errors.push(t("app.parse.error", { name, error: t("app.error.fileTooLarge") }));
@@ -297,7 +289,6 @@ function AppWeb() {
     const picked = await Picker.pickFiles({
       multiple: true,
       limit: 20,
-      filters: [{ name: t("app.picker.csvFilter"), extensions: ["csv", "tsv", "txt"] }],
     });
     if (!picked.length) return;
     const errors: string[] = [];
@@ -305,10 +296,6 @@ function AppWeb() {
     const uploadedAt = Date.now();
     for (const item of picked) {
       const name = item.name.split(/[\\/]/).pop() ?? item.name;
-      if (!isWaveTextName(name)) {
-        errors.push(t("app.parse.error", { name: item.name, error: t("app.error.csvOnly") }));
-        continue;
-      }
       if (item.status !== "read" || !item.file) {
         errors.push(t("app.parse.error", { name: item.name, error: t("app.error.fileTooLarge") }));
         continue;
