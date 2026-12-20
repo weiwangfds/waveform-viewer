@@ -2,8 +2,9 @@ import { Canvas, computed, effect, pixelRatio, Scroll, signal, Text, token, View
 import { Window, type MenuItem } from "nsh/desktop";
 import { isDark, resolveTheme } from "nsh-o11y";
 import {
-  CHANNELS,
   channelColor,
+  channelIds,
+  channelLabel,
   clampView,
   computeChannelStats,
   emptyMeasureState,
@@ -14,6 +15,7 @@ import {
   prefetchView,
   sampleChannel,
   store,
+  totalChannelCount,
   zoomRange,
   type AnnotationAnchor,
   type AnnotationDrawTool,
@@ -121,6 +123,7 @@ type PlotGesture = "pan" | "box" | "shape" | "xLine" | "yLine" | "xArrow" | "yAr
 /** Offline oscilloscope: stacked lanes (or merged overlay), labels on the left, one shared time axis, wheel/pinch zoom, drag pan and per-channel hover readout. */
 export function ScopeChart(props: ScopeChartProps) {
   const theme = computed(() => resolveTheme(undefined, "system-ui", 11));
+  const channelCount = computed(() => meta()?.channels ?? 0);
   const cursorFrac = signal<{ fx: number; fy: number } | null>(null);
   const boxSelection = signal<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const shapePreview = signal<AnnotationPreview | null>(null);
@@ -310,7 +313,9 @@ export function ScopeChart(props: ScopeChartProps) {
     return computeLaneRanges(m, lanes(), props.autoRange(), currentRange());
   });
 
-  const channelLanes = computed<number[]>(() => buildChannelLanes(CHANNELS.length, lanes()));
+  const channelLanes = computed<number[]>(() =>
+    buildChannelLanes(totalChannelCount(channelCount()), lanes()),
+  );
 
   const channelArea = (
     channel: number,
@@ -829,7 +834,7 @@ export function ScopeChart(props: ScopeChartProps) {
     const m = meta();
     if (!m) return null;
     const [x0, x1] = currentRange();
-    const channels = CHANNELS.map((_, index) => index).filter((index) => props.visibleChannels()[index]);
+    const channels = channelIds(m.channels).filter((index) => props.visibleChannels()[index]);
     return {
       range: [x0, x1] as [number, number],
       channels,
@@ -959,7 +964,16 @@ export function ScopeChart(props: ScopeChartProps) {
 
   const cursorLabel = computed(() => {
     const [x0, x1] = currentRange();
-    const base = buildCursorLabel(lanes(), meta() !== null, x0, x1, hoverInfo(), markerLabel(), annotationLabel());
+    const base = buildCursorLabel(
+      lanes(),
+      meta() !== null,
+      x0,
+      x1,
+      hoverInfo(),
+      markerLabel(),
+      annotationLabel(),
+      channelCount(),
+    );
     const marker = triggerMarkerLabel();
     return marker ? `${base}；${marker}` : base;
   });
@@ -1155,7 +1169,7 @@ export function ScopeChart(props: ScopeChartProps) {
               return (
                 <View
                   testID={`lane-label-${idx() + 1}`}
-                  accessibilityLabel={channels.map((c) => CHANNELS[c].label).join(" + ")}
+                  accessibilityLabel={channels.map((c) => channelLabel(c, channelCount())).join(" + ")}
                   style={{
                     height: laneHeightsPx()[idx()] ?? 0,
                     position: "relative",
@@ -1201,7 +1215,6 @@ export function ScopeChart(props: ScopeChartProps) {
                   >
                     <Each of={channels}>
                       {(channel) => {
-                        const ch = CHANNELS[channel()];
                         const ink = () => channelColor(channel(), isDark(theme()));
                         return (
                           <View
@@ -1237,7 +1250,7 @@ export function ScopeChart(props: ScopeChartProps) {
                             >
                               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 5 }}>
                                 <Text style={{ fontSize: many ? 10 : 12, fontWeight: "700", color: ink() }}>
-                                  {ch.label}
+                                  {channelLabel(channel(), channelCount())}
                                 </Text>
                                 <Text
                                   style={{
@@ -1255,7 +1268,7 @@ export function ScopeChart(props: ScopeChartProps) {
                                 class="text-muted-foreground"
                                 style={{ fontSize: many ? 9 : 10, fontWeight: "500", color: token("muted-foreground") }}
                               >
-                                {props.channelNames()[channel()] ?? defaultChannelName(channel())}
+                                {props.channelNames()[channel()] ?? defaultChannelName(channel(), channelCount())}
                               </Text>
                             </View>
                           </View>

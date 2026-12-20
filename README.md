@@ -20,7 +20,7 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 
 - **Large captures stay responsive**: CSVs are parsed and converted off the UI thread; the viewer queries only the visible time window instead of loading the whole capture.
 - **Smooth zoom and pan**: M4 min/max pyramid tiles, cached column queries and adaptive preview rendering keep interaction fluid even on captures with 136M+ samples.
-- **Scope-style visuals**: up to 7 channels with a Tektronix-inspired trace palette, theme-aware contrast, crisp trace widths and draggable stacked lanes.
+- **Scope-style visuals**: channel count follows the CSV columns (first column is time, every remaining column is a channel, up to 64 channels) with a Tektronix-inspired trace palette, theme-aware contrast, crisp trace widths and draggable stacked lanes.
 - **Complete analysis workflow**: library management, cursor measurements, automatic measurements, and right-click sketch annotations persisted per waveform file.
 - **English by default, bilingual UI**: switch between English and Simplified Chinese at any time; the last selected language is remembered across launches.
 
@@ -28,7 +28,7 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 
 - Upload CSV captures asynchronously with per-file build progress, retry and failure recovery
 - Native file picker with built-in file picker fallback
-- Multi-channel stacked lanes or merged overlay, up to 7 channels with Tektronix-style color order (yellow, cyan, red, green, orange, blue, magenta), theme-aware contrast and oscilloscope-style trace widths
+- Multi-channel stacked lanes or merged overlay, channel count follows the CSV columns (first column is time, every remaining column is a channel, up to 64 channels) with Tektronix-style color order (yellow, cyan, red, green, orange, blue, magenta), theme-aware contrast and oscilloscope-style trace widths
 - Drag channels to reorder, resize lane heights, rename channels, hide or merge channels
 - Wheel zoom, drag pan, box zoom, reset view and per-channel auto-range
 - Disk-backed `.wfm` format with an M4 min/max pyramid and visible-window queries for large captures
@@ -89,7 +89,7 @@ Open `http://localhost:8080`. Upload CSV captures in the browser, then use the s
 
 Uploads are chunked from the browser, resumable after interruption/reload, and show separate upload and parsing progress. Server settings live in `config/web.toml` (or `WAVEFORM_CONFIG`): `WAVEFORM_DATA_DIR`, `WAVEFORM_UPLOAD_DIR`, `WAVEFORM_CHUNK_SIZE`, `WAVEFORM_MAX_UPLOAD_BYTES`, `WAVEFORM_MAX_CONCURRENT_UPLOADS`, `WAVEFORM_MAX_CONCURRENT_CONVERSIONS`, `WAVEFORM_MAX_CONCURRENT_QUERIES`. Defaults bound concurrent chunk writes, conversions and queries so multiple users cannot exhaust the server; `max_upload_bytes = 0` means unlimited.
 
-The **Build Web Docker Image** workflow (`.github/workflows/web-docker.yml`) builds the image, pushes it to `ghcr.io/<owner>/waveform-viewer-web`, and uploads a compressed image package (`waveform-viewer-web-image.tar.gz`) as an Actions artifact. Load it with:
+The **Build Web Docker Image** workflow (`.github/workflows/web-docker.yml`) builds the image on pushes to `main`, manual runs, or when called by the release workflow, pushes it to `ghcr.io/<owner>/waveform-viewer-web`, and uploads a compressed image package (`waveform-viewer-web-image.tar.gz`) as an Actions artifact. Pushes to `main` update `latest` and the commit SHA tag; releases also push the version tag (for example `v1.1.0`), and stable releases move `latest` while prereleases do not. Load the archive with:
 
 ```sh
 docker load -i waveform-viewer-web-image.tar.gz
@@ -130,13 +130,19 @@ locales/                        English and Simplified Chinese translations (rus
 ext/waveform-viewer-native/     Rust native module (CSV ingestion, .wfm reader, pyramid queries)
 docs/screenshots/               README screenshots and zoom/pan demo GIF
 nsh.json                        app metadata and dependencies
-.github/workflows/release.yml   cross-platform desktop build and GitHub Release workflow
-.github/workflows/web-docker.yml web Docker image build and artifact workflow
+.github/workflows/release.yml   cross-platform desktop + Docker image build and GitHub Release workflow
+.github/workflows/web-docker.yml reusable web Docker image build and artifact workflow
 ```
 
 ## Releases
 
-Pushing a tag like `v1.0.0` (or running the **Build and Release** workflow manually with a tag) builds packaging artifacts on macOS, Linux and Windows and publishes them to a GitHub Release. Running that workflow manually with an **empty tag** builds and uploads the macOS/Linux/Windows desktop package artifacts without creating a release.
+Pushing a tag like `v1.0.0` (or running the **Build and Release** workflow manually with a tag) runs the full release pipeline:
+
+- builds desktop packages on macOS, Linux and Windows;
+- builds the web Docker image and pushes it to `ghcr.io/<owner>/waveform-viewer-web` with the version tag (for example `v1.0.0`) and commit SHA tags, plus `latest` for stable releases (prereleases do not move `latest`);
+- publishes a GitHub Release with all desktop packages, the compressed Docker image `waveform-viewer-web-image.tar.gz`, and its `.sha256` checksum.
+
+Running that workflow manually with an **empty tag** builds and uploads the macOS/Linux/Windows desktop package artifacts without building the Docker image or creating a release.
 
 ```sh
 git tag v1.0.0

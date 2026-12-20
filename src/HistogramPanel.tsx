@@ -2,7 +2,7 @@ import { Canvas, computed, effect, signal, Text, token, View, type Accessor } fr
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { isDark, type ChartTheme } from "nsh-o11y";
-import { CHANNELS, channelColor, computeChannelHistogram, mathRevision } from "./scopeData";
+import { channelColor, channelIds, channelLabel, computeChannelHistogram, mathRevision, meta } from "./scopeData";
 import { FloatingPanel, type FloatingPanelBounds } from "./FloatingPanel";
 
 const WINDOW_ID = "histogram-popout";
@@ -28,6 +28,10 @@ interface HistogramRequest {
 
 export function HistogramPanel(props: HistogramPanelProps) {
   const channel = signal(0);
+  const channelCount = computed(() => meta()?.channels ?? 0);
+  const channels = computed(() =>
+    channelIds(channelCount()).filter((index) => props.visibleChannels()[index]),
+  );
   const data = signal<{ key: string; values: number[] } | null>(null);
   const activeChannel = computed(() => {
     const visible = props.visibleChannels();
@@ -219,7 +223,7 @@ export function HistogramPanel(props: HistogramPanelProps) {
             <Text class="text-muted-foreground" style={{ fontSize: 10, color: token("muted-foreground") }}>
               {t("viewer.channels")}
             </Text>
-            <Each of={CHANNELS.map((_, index) => index).filter((index) => props.visibleChannels()[index])}>
+            <Each of={channels()}>
               {(index) => {
                 const idx = index();
                 const active = () => activeChannel() === idx;
@@ -227,7 +231,7 @@ export function HistogramPanel(props: HistogramPanelProps) {
                   <View
                     role="button"
                     testID={`histogram-channel-${idx}`}
-                    accessibilityLabel={`${CHANNELS[idx].label} ${t("viewer.channels")}`}
+                    accessibilityLabel={`${channelLabel(idx, channelCount())} ${t("viewer.channels")}`}
                     accessibilityState={{ selected: active() }}
                     onPress={() => channel.set(idx)}
                     style={{
@@ -249,7 +253,7 @@ export function HistogramPanel(props: HistogramPanelProps) {
                         color: active() ? "#ffffff" : token("foreground"),
                       }}
                     >
-                      {CHANNELS[idx].label}
+                      {channelLabel(idx, channelCount())}
                     </Text>
                   </View>
                 );

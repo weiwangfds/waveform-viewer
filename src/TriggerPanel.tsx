@@ -4,12 +4,13 @@ import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { isDark, type ChartTheme } from "nsh-o11y";
 import {
-  CHANNELS,
-  MAX_CHANNELS,
   channelColor,
+  channelIds,
+  channelLabel,
   computeTriggerEvents,
   formatTimeAdaptive,
   mathRevision,
+  meta,
 } from "./scopeData";
 import { FloatingPanel, type FloatingPanelBounds } from "./FloatingPanel";
 
@@ -163,11 +164,11 @@ function TriggerBody(props: {
   theme: Accessor<ChartTheme>;
   onJump: (time: number, channels: number[]) => void;
 }) {
-  const channelChoices = computed(() =>
-    CHANNELS.map((_, index) => index).filter(
-      (index) => index < MAX_CHANNELS || props.visibleChannels()[index],
-    ),
-  );
+  const channelCount = computed(() => meta()?.channels ?? 0);
+  const channelChoices = computed(() => {
+    const count = channelCount();
+    return channelIds(count).filter((index) => index < count || props.visibleChannels()[index]);
+  });
 
   const choiceButtons = (
     index: number,
@@ -404,7 +405,7 @@ function TriggerBody(props: {
                           <View
                             role="button"
                             testID={`trigger-channel-${i}-${ch}`}
-                            accessibilityLabel={CHANNELS[ch].label}
+                            accessibilityLabel={channelLabel(ch, channelCount())}
                             accessibilityState={{ selected: active() }}
                             onPress={() => updateCondition(cond.id, { channel: ch })}
                             style={{
@@ -426,7 +427,7 @@ function TriggerBody(props: {
                                 color: active() ? "#ffffff" : token("foreground"),
                               }}
                             >
-                              {CHANNELS[ch].label}
+                              {channelLabel(ch, channelCount())}
                             </Text>
                           </View>
                         );

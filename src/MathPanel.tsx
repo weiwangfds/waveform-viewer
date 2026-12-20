@@ -3,10 +3,11 @@ import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { isDark, type ChartTheme } from "nsh-o11y";
 import {
-  CHANNELS,
-  MAX_CHANNELS,
-  REF_CHANNEL,
   channelColor,
+  channelLabel,
+  mathChannelIndex,
+  meta,
+  refChannelIndex,
   type MathConfig,
   type ReferenceState,
 } from "./scopeData";
@@ -46,14 +47,19 @@ export interface MathPanelProps {
 }
 
 export function MathPanel(props: MathPanelProps) {
+  const channelCount = computed(() => meta()?.channels ?? 0);
+  const physicalIds = computed(() =>
+    Array.from({ length: channelCount() }, (_, index) => index),
+  );
   const active = computed<MathConfig>(
     () => props.slots()[props.activeSlot()] ?? { enabled: false, op: 0, a: 0, b: 1 },
   );
   const slotPrefix = computed(() => (props.activeSlot() === 1 ? "M2" : "M"));
   const expression = computed(() => {
     const op = active().op;
-    const a = CHANNELS[active().a]?.label ?? "?";
-    const b = CHANNELS[active().b]?.label ?? "?";
+    const count = channelCount();
+    const a = active().a < count ? channelLabel(active().a, count) : "?";
+    const b = active().b < count ? channelLabel(active().b, count) : "?";
     const right =
       op === 0
         ? `${a} + ${b}`
@@ -114,7 +120,7 @@ export function MathPanel(props: MathPanelProps) {
       <Text class="text-muted-foreground" style={{ fontSize: 10, color: token("muted-foreground") }}>
         {which === "a" ? "A" : "B"}
       </Text>
-      <Each of={Array.from({ length: MAX_CHANNELS }, (_, index) => index)}>
+      <Each of={physicalIds()}>
         {(index) => {
           const idx = index();
           const selected = () => (which === "a" ? active().a : active().b) === idx;
@@ -122,7 +128,7 @@ export function MathPanel(props: MathPanelProps) {
             <View
               role="button"
               testID={`math-${which}-${idx}`}
-              accessibilityLabel={`${which.toUpperCase()} ${CHANNELS[idx].label}`}
+              accessibilityLabel={`${which.toUpperCase()} ${channelLabel(idx, channelCount())}`}
               accessibilityState={{ selected: selected() }}
               onPress={() =>
                 props.onSlotChange(props.activeSlot(), which === "a" ? { a: idx } : { b: idx })
@@ -146,7 +152,7 @@ export function MathPanel(props: MathPanelProps) {
                   color: selected() ? "#ffffff" : token("foreground"),
                 }}
               >
-                {CHANNELS[idx].label}
+                {channelLabel(idx, channelCount())}
               </Text>
             </View>
           );
@@ -162,7 +168,7 @@ export function MathPanel(props: MathPanelProps) {
       <Text class="text-muted-foreground" style={{ fontSize: 10, color: token("muted-foreground") }}>
         {t("scope.referenceChannel")}
       </Text>
-      <Each of={Array.from({ length: MAX_CHANNELS }, (_, index) => index)}>
+      <Each of={physicalIds()}>
         {(index) => {
           const idx = index();
           const selected = () => refState().channel === idx && refState().enabled;
@@ -170,7 +176,7 @@ export function MathPanel(props: MathPanelProps) {
             <View
               role="button"
               testID={`math-ref-channel-${idx}`}
-              accessibilityLabel={`REF ${CHANNELS[idx].label}`}
+              accessibilityLabel={`REF ${channelLabel(idx, channelCount())}`}
               accessibilityState={{ selected: selected() }}
               onPress={() => {
                 const current = refState();
@@ -190,9 +196,11 @@ export function MathPanel(props: MathPanelProps) {
                 borderRadius: 5,
                 cursor: "pointer",
                 borderWidth: 1,
-                borderColor: selected() ? channelColor(REF_CHANNEL, isDark(props.theme())) : "rgba(127,127,127,0.18)",
+                borderColor: selected()
+                  ? channelColor(refChannelIndex(channelCount()), isDark(props.theme()))
+                  : "rgba(127,127,127,0.18)",
                 backgroundColor: selected()
-                  ? channelColor(REF_CHANNEL, isDark(props.theme()))
+                  ? channelColor(refChannelIndex(channelCount()), isDark(props.theme()))
                   : "rgba(127,127,127,0.06)",
               }}
             >
@@ -203,7 +211,7 @@ export function MathPanel(props: MathPanelProps) {
                   color: selected() ? "#ffffff" : token("foreground"),
                 }}
               >
-                {CHANNELS[idx].label}
+                {channelLabel(idx, channelCount())}
               </Text>
             </View>
           );
@@ -257,7 +265,7 @@ export function MathPanel(props: MathPanelProps) {
                       cursor: "pointer",
                       borderWidth: 1,
                       borderColor: selected()
-                        ? channelColor(7 + slot, isDark(props.theme()))
+                        ? channelColor(mathChannelIndex(channelCount(), slot), isDark(props.theme()))
                         : "rgba(127,127,127,0.18)",
                       backgroundColor: selected()
                         ? "rgba(59,130,246,0.16)"
@@ -460,7 +468,9 @@ export function MathPanel(props: MathPanelProps) {
                         borderRadius: 5,
                         cursor: "pointer",
                         borderWidth: 1,
-                        borderColor: selected() ? channelColor(REF_CHANNEL, isDark(props.theme())) : "rgba(127,127,127,0.18)",
+                        borderColor: selected()
+                          ? channelColor(refChannelIndex(channelCount()), isDark(props.theme()))
+                          : "rgba(127,127,127,0.18)",
                         backgroundColor: selected()
                           ? "rgba(59,130,246,0.16)"
                           : "rgba(127,127,127,0.06)",

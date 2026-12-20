@@ -20,7 +20,7 @@
 
 - **大文件依旧流畅**：CSV 在 UI 线程之外完成解析与转换；查看器只查询当前可见时间窗口，不把整个波形文件加载进内存。
 - **顺滑的缩放与拖动**：M4 min/max 金字塔分块、缓存列查询和手势期间的降采样预览渲染，让千万到亿级采样点的波形也能流畅交互（已用 1.36 亿采样点数据验证）。
-- **示波器视觉习惯**：最多 7 个通道，采用泰克风格通道配色、主题感知对比度、清晰迹线宽度，并支持上下分轨布局与拖动调整。
+- **示波器视觉习惯**：通道数按 CSV 列数自动识别（首列为时间，其余每列为一个通道，最多 64 通道），采用泰克风格通道配色、主题感知对比度、清晰迹线宽度，并支持上下分轨布局与拖动调整。
 - **完整分析工作流**：文件库管理、光标测量、自动测量，以及右键快速绘制的草图标注（按文件持久化）。
 - **默认英文、支持中英切换**：可随时切换 English / 简体中文，并记住上次选择的语言。
 
@@ -28,7 +28,7 @@
 
 - 异步上传 CSV 波形，显示单文件解析构建进度，支持重试与失败恢复
 - 支持原生文件选择器，并在不可用时回退到内置文件选择器
-- 多通道分轨显示或合并叠加显示，最多 7 通道，采用泰克风格配色顺序（黄、青、红、绿、橙、蓝、洋红），适配明暗主题并保持示波器风格迹线宽度
+- 多通道分轨显示或合并叠加显示，通道数按 CSV 列数自动识别（首列为时间，其余每列为通道，最多 64 通道），采用泰克风格配色顺序（黄、青、红、绿、橙、蓝、洋红），适配明暗主题并保持示波器风格迹线宽度
 - 拖动通道调整顺序、拖动分隔线调整轨道高度、重命名通道、隐藏或合并通道
 - 滚轮缩放、拖动平移、框选放大、重置视图，以及按通道自动设置电压范围
 - 磁盘存储的 `.wfm` 格式，包含 M4 min/max 金字塔和可见窗口查询，适合超大波形文件
@@ -89,7 +89,7 @@ GitHub Actions 中始终使用官方 `rust:1.98-bookworm` 和 `debian:bookworm-s
 
 上传采用浏览器分片、断点续传，并分别显示上传进度与解析进度。后端配置在 `config/web.toml`（或用 `WAVEFORM_CONFIG` 指定）：`WAVEFORM_DATA_DIR`、`WAVEFORM_UPLOAD_DIR`、`WAVEFORM_CHUNK_SIZE`、`WAVEFORM_MAX_UPLOAD_BYTES`、`WAVEFORM_MAX_CONCURRENT_UPLOADS`、`WAVEFORM_MAX_CONCURRENT_CONVERSIONS`、`WAVEFORM_MAX_CONCURRENT_QUERIES`。默认限制并发分片写入、解析转换和查询任务，避免多用户同时上传/缩放拖垮后端；`max_upload_bytes = 0` 表示不限制大小。
 
-**Build Web Docker Image** 工作流（`.github/workflows/web-docker.yml`）会构建镜像、推送到 `ghcr.io/<owner>/waveform-viewer-web`，并上传压缩镜像包 `waveform-viewer-web-image.tar.gz` 作为 Actions artifact。下载后加载：
+**Build Web Docker Image** 工作流（`.github/workflows/web-docker.yml`）在推送到 `main`、手动触发或由发版工作流调用时构建镜像，推送到 `ghcr.io/<owner>/waveform-viewer-web`，并上传压缩镜像包 `waveform-viewer-web-image.tar.gz` 作为 Actions artifact。`main` 推送会更新 `latest` 和提交 SHA 标签；发版时会额外推送版本标签（如 `v1.1.0`），稳定版同时更新 `latest`。下载后加载：
 
 ```sh
 docker load -i waveform-viewer-web-image.tar.gz
@@ -130,13 +130,19 @@ locales/                        中英文翻译（rust-i18n 格式）
 ext/waveform-viewer-native/     Rust 原生模块（CSV 解析、.wfm 读取、金字塔查询）
 docs/screenshots/               README 截图与缩放/拖动演示 GIF
 nsh.json                        应用元数据与依赖
-.github/workflows/release.yml   桌面端跨平台构建与 GitHub Release 工作流
-.github/workflows/web-docker.yml web Docker 镜像构建与压缩包产物工作流
+.github/workflows/release.yml   跨平台桌面端、Docker 镜像构建与 GitHub Release 发布工作流
+.github/workflows/web-docker.yml 可复用的 web Docker 镜像构建与压缩包产物工作流
 ```
 
 ## 发布
 
-推送类似 `v1.0.0` 的 tag（或带 tag 手动运行 **Build and Release** workflow）会在 macOS、Linux 和 Windows 上构建安装包，并发布到 GitHub Release。手动运行该 workflow 时 `tag` 留空，只会构建并上传 macOS/Linux/Windows 桌面端安装包 artifact，不会创建 Release。
+推送类似 `v1.0.0` 的 tag（或带 tag 手动运行 **Build and Release** workflow）会自动完成整套发布流程：
+
+- 在 macOS、Linux 和 Windows 上构建桌面端安装包；
+- 构建 web Docker 镜像，推送到 `ghcr.io/<owner>/waveform-viewer-web`，标签包括版本 tag（如 `v1.0.0`）和提交 SHA，稳定版同时更新 `latest`（预发布版本不更新 `latest`）；
+- 创建 GitHub Release，附带所有桌面端安装包、Docker 压缩镜像包 `waveform-viewer-web-image.tar.gz` 及其 `.sha256` 校验文件。
+
+手动运行该 workflow 时 `tag` 留空，只会构建并上传 macOS/Linux/Windows 桌面端安装包 artifact，不会构建 Docker 镜像或创建 Release。
 
 ```sh
 git tag v1.0.0

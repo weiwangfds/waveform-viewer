@@ -2,7 +2,7 @@ import { effect, Scroll, Text, token, View, type Accessor } from "nsh";
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { isDark, type ChartTheme } from "nsh-o11y";
-import { CHANNELS, channelColor, formatFrequencyHz, formatTimeValue } from "./scopeData";
+import { channelColor, channelLabel, formatFrequencyHz, formatTimeValue, meta } from "./scopeData";
 import { defaultChannelName } from "./i18n";
 import { FloatingPanel, type FloatingPanelBounds } from "./FloatingPanel";
 
@@ -102,7 +102,8 @@ export function AutoMeasurePanel(props: AutoMeasurePanelProps) {
                   const r = row();
                   const values = r.values;
                   const ink = () => channelColor(r.channel, isDark(props.theme()));
-                  const name = props.channelNames()[r.channel] ?? defaultChannelName(r.channel);
+                  const channelCount = meta()?.channels ?? 0;
+                  const name = props.channelNames()[r.channel] ?? defaultChannelName(r.channel, channelCount);
                   return (
                     <View
                       testID={`auto-measure-${r.channel}`}
@@ -117,7 +118,7 @@ export function AutoMeasurePanel(props: AutoMeasurePanelProps) {
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                         <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: ink() }} />
                         <Text style={{ fontSize: 11, fontWeight: "700", color: ink() }}>
-                          {CHANNELS[r.channel].label}
+                          {channelLabel(r.channel, channelCount)}
                         </Text>
                         <Text
                           class="text-muted-foreground"

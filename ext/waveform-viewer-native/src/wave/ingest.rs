@@ -7,47 +7,48 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::format::{put_f32, put_f64, put_u32, put_u64, ChunkInfo, Header};
 use super::{
-    BUCKET_BYTES, CHANNELS, CHUNK_INDEX_ENTRY, CHUNK_ROWS, HEADER_SIZE, MAX_LEVELS, PYRAMID_BASE,
+    CHUNK_INDEX_ENTRY, CHUNK_ROWS, HEADER_SIZE, MAX_CHANNELS, MAX_LEVELS, PYRAMID_BASE,
 };
 
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug)]
 struct Bucket {
     time_first: f64,
-    first: [f32; CHANNELS],
-    min: [f32; CHANNELS],
-    max: [f32; CHANNELS],
-    last: [f32; CHANNELS],
+    first: [f32; MAX_CHANNELS],
+    min: [f32; MAX_CHANNELS],
+    max: [f32; MAX_CHANNELS],
+    last: [f32; MAX_CHANNELS],
 }
 
 #[derive(Clone, Copy, Debug)]
 struct BucketAcc {
+    channels: usize,
     count: u32,
     time_first: f64,
-    first: [f32; CHANNELS],
-    min: [f32; CHANNELS],
-    max: [f32; CHANNELS],
-    last: [f32; CHANNELS],
-}
-
-impl Default for BucketAcc {
-    fn default() -> Self {
-        Self {
-            count: 0,
-            time_first: f64::NAN,
-            first: [f32::NAN; CHANNELS],
-            min: [f32::INFINITY; CHANNELS],
-            max: [f32::NEG_INFINITY; CHANNELS],
-            last: [f32::NAN; CHANNELS],
-        }
-    }
+    first: [f32; MAX_CHANNELS],
+    min: [f32; MAX_CHANNELS],
+    max: [f32; MAX_CHANNELS],
+    last: [f32; MAX_CHANNELS],
 }
 
 impl BucketAcc {
-    fn push_sample(&mut self, time: f64, values: &[f32; CHANNELS]) {
+    fn new(channels: usize) -> Self {
+        Self {
+            channels,
+            count: 0,
+            time_first: f64::NAN,
+            first: [f32::NAN; MAX_CHANNELS],
+            min: [f32::INFINITY; MAX_CHANNELS],
+            max: [f32::NEG_INFINITY; MAX_CHANNELS],
+            last: [f32::NAN; MAX_CHANNELS],
+        }
+    }
+
+    fn push_sample(&mut self, time: f64, values: &[f32]) {
+        let channels = self.channels.min(values.len());
         if self.count == 0 {
             self.time_first = if time.is_finite() { time } else { f64::NAN };
-            for c in 0..CHANNELS {
+            for c in 0..channels {
                 let v = values[c];
                 self.first[c] = v;
                 self.last[c] = v;
@@ -58,7 +59,7 @@ impl BucketAcc {
             if !self.time_first.is_finite() && time.is_finite() {
                 self.time_first = time;
             }
-            for c in 0..CHANNELS {
+            for c in 0..channels {
                 let v = values[c];
                 self.last[c] = v;
                 if v.is_finite() {
@@ -77,15 +78,17 @@ impl BucketAcc {
     fn push_bucket(&mut self, bucket: &Bucket) {
         if self.count == 0 {
             self.time_first = bucket.time_first;
-            self.first = bucket.first;
-            self.min = bucket.min;
-            self.max = bucket.max;
-            self.last = bucket.last;
+            for c in 0..self.channels {
+                self.first[c] = bucket.first[c];
+                self.min[c] = bucket.min[c];
+                self.max[c] = bucket.max[c];
+                self.last[c] = bucket.last[c];
+            }
         } else {
             if !self.time_first.is_finite() && bucket.time_first.is_finite() {
                 self.time_first = bucket.time_first;
             }
-            for c in 0..CHANNELS {
+            for c in 0..self.channels {
                 self.last[c] = bucket.last[c];
                 if bucket.min[c] < self.min[c] {
                     self.min[c] = bucket.min[c];
@@ -106,20 +109,23 @@ impl BucketAcc {
             max: self.max,
             last: self.last,
         };
-        *self = BucketAcc::default();
+        let channels = self.channels;
+        *self = BucketAcc::new(channels);
         bucket
     }
 }
 
 struct PyramidBuilder {
+    channels: usize,
     paths: Vec<PathBuf>,
     writers: Vec<Option<BufWriter<File>>>,
     accs: Vec<BucketAcc>,
     written: Vec<u64>,
+    bucket_buf: Vec<u8>,
 }
 
 impl PyramidBuilder {
-    fn new(tmp_base: &Path) -> Self {
+    fn new(tmp_base: &Path, channels: usize) -> Self {
         let paths = (0..MAX_LEVELS)
             .map(|level| {
                 let mut name = tmp_base.as_os_str().to_os_string();
@@ -128,10 +134,14 @@ impl PyramidBuilder {
             })
             .collect();
         Self {
+            channels,
             paths,
             writers: (0..MAX_LEVELS).map(|_| None).collect(),
-            accs: (0..MAX_LEVELS).map(|_| BucketAcc::default()).collect(),
+            accs: (0..MAX_LEVELS)
+                .map(|_| BucketAcc::new(channels))
+                .collect(),
             written: vec![0; MAX_LEVELS],
+            bucket_buf: vec![0u8; 8 + channels * 16],
         }
     }
 
@@ -142,17 +152,17 @@ impl PyramidBuilder {
             self.writers[level] = Some(BufWriter::with_capacity(1 << 18, file));
         }
         let writer = self.writers[level].as_mut().unwrap();
-        let mut buf = [0u8; BUCKET_BYTES];
-        put_f64(&mut buf, 0, bucket.time_first);
-        for c in 0..CHANNELS {
+        self.bucket_buf.fill(0);
+        put_f64(&mut self.bucket_buf, 0, bucket.time_first);
+        for c in 0..self.channels {
             let at = 8 + c * 16;
-            put_f32(&mut buf, at, bucket.first[c]);
-            put_f32(&mut buf, at + 4, bucket.min[c]);
-            put_f32(&mut buf, at + 8, bucket.max[c]);
-            put_f32(&mut buf, at + 12, bucket.last[c]);
+            put_f32(&mut self.bucket_buf, at, bucket.first[c]);
+            put_f32(&mut self.bucket_buf, at + 4, bucket.min[c]);
+            put_f32(&mut self.bucket_buf, at + 8, bucket.max[c]);
+            put_f32(&mut self.bucket_buf, at + 12, bucket.last[c]);
         }
         writer
-            .write_all(&buf)
+            .write_all(&self.bucket_buf)
             .map_err(|e| format!("写入金字塔失败：{e}"))?;
         self.written[level] += 1;
         Ok(())
@@ -170,7 +180,7 @@ impl PyramidBuilder {
         Ok(())
     }
 
-    fn push_sample(&mut self, time: f64, values: &[f32; CHANNELS]) -> Result<(), String> {
+    fn push_sample(&mut self, time: f64, values: &[f32]) -> Result<(), String> {
         self.accs[0].push_sample(time, values);
         if self.accs[0].count == PYRAMID_BASE as u32 {
             let bucket = self.accs[0].take();
@@ -304,16 +314,16 @@ pub(super) fn parse_number(bytes: &[u8]) -> f64 {
 
 struct ChunkScratch {
     times: Vec<f64>,
-    cols: [Vec<f32>; CHANNELS],
+    cols: Vec<Vec<f32>>,
     time_bytes: Vec<u8>,
     value_bytes: Vec<u8>,
 }
 
 impl ChunkScratch {
-    fn new() -> Self {
+    fn new(channels: usize) -> Self {
         Self {
             times: Vec::with_capacity(CHUNK_ROWS),
-            cols: std::array::from_fn(|_| Vec::with_capacity(CHUNK_ROWS)),
+            cols: (0..channels).map(|_| Vec::with_capacity(CHUNK_ROWS)).collect(),
             time_bytes: Vec::with_capacity(CHUNK_ROWS * 8),
             value_bytes: Vec::with_capacity(CHUNK_ROWS * 4),
         }
@@ -342,9 +352,9 @@ fn flush_chunk(
     out.write_all(&scratch.time_bytes)
         .map_err(|e| format!("写入时间块失败：{e}"))?;
     *current_offset += (rows * 8) as u64;
-    for c in 0..CHANNELS {
+    for col in &scratch.cols {
         scratch.value_bytes.clear();
-        for &value in &scratch.cols[c] {
+        for &value in col {
             scratch
                 .value_bytes
                 .extend_from_slice(&value.to_le_bytes());
@@ -380,6 +390,22 @@ fn flush_chunk(
     Ok(())
 }
 
+/// Number of comma-separated fields in a CSV line (time + channel columns).
+fn count_csv_fields(line: &[u8]) -> usize {
+    let end = line
+        .iter()
+        .rposition(|&byte| byte != b',')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let mut fields = 1usize;
+    for &byte in &line[..end] {
+        if byte == b',' {
+            fields += 1;
+        }
+    }
+    fields
+}
+
 fn ingest_csv(
     src: File,
     tmp_path: &Path,
@@ -397,16 +423,18 @@ fn ingest_csv(
 
     let mut reader = BufReader::with_capacity(1 << 20, src);
     let mut line = Vec::new();
-    let mut scratch = ChunkScratch::new();
+    let mut channels: Option<usize> = None;
+    let mut scratch: Option<ChunkScratch> = None;
+    let mut pyramid: Option<PyramidBuilder> = None;
+    let mut ranges: Vec<(f64, f64)> = Vec::new();
+    let mut values: Vec<f32> = Vec::new();
     let mut chunks: Vec<ChunkInfo> = Vec::new();
-    let mut pyramid = PyramidBuilder::new(tmp_base);
 
     let mut rows: u64 = 0;
     let mut invalid: u64 = 0;
     let mut t0: Option<f64> = None;
     let mut span = 0.0f64;
     let mut first_times = [f64::NAN; 2];
-    let mut ranges = [(f64::INFINITY, f64::NEG_INFINITY); CHANNELS];
     let total_bytes = source_size.max(1);
     let mut read_bytes = 0u64;
     let mut reported_bytes = 0u64;
@@ -431,7 +459,25 @@ fn ingest_csv(
         if line.is_empty() {
             continue;
         }
-        let mut values = [f32::NAN; CHANNELS];
+        if channels.is_none() {
+            let fields = count_csv_fields(&line);
+            if fields < 2 {
+                return Err("CSV 至少需要时间列和一个通道列".into());
+            }
+            let channel_count = fields - 1;
+            if channel_count > MAX_CHANNELS {
+                return Err(format!(
+                    "CSV 通道数 {channel_count} 超过上限 {MAX_CHANNELS}"
+                ));
+            }
+            channels = Some(channel_count);
+            ranges = vec![(f64::INFINITY, f64::NEG_INFINITY); channel_count];
+            values = vec![f32::NAN; channel_count];
+            scratch = Some(ChunkScratch::new(channel_count));
+            pyramid = Some(PyramidBuilder::new(tmp_base, channel_count));
+        }
+        let channel_count = channels.unwrap();
+        values.fill(f32::NAN);
         let mut time_value = f64::NAN;
         let mut column = 0usize;
         let mut field_start = 0usize;
@@ -440,7 +486,7 @@ fn ingest_csv(
                 let field = &line[field_start..p];
                 if column == 0 {
                     time_value = parse_number(field);
-                } else if column <= CHANNELS {
+                } else if column <= channel_count {
                     let parsed = parse_number(field);
                     if parsed.is_finite() {
                         let narrow = parsed as f32;
@@ -476,7 +522,7 @@ fn ingest_csv(
         if rel.is_finite() {
             span = rel;
         }
-        for c in 0..CHANNELS {
+        for c in 0..channel_count {
             let v = values[c];
             if v.is_finite() {
                 let wide = f64::from(v);
@@ -488,18 +534,25 @@ fn ingest_csv(
                 }
             }
         }
+        let pyramid = pyramid.as_mut().unwrap();
         pyramid.push_sample(rel, &values)?;
+        let scratch = scratch.as_mut().unwrap();
         scratch.times.push(rel);
-        for c in 0..CHANNELS {
+        for c in 0..channel_count {
             scratch.cols[c].push(values[c]);
         }
         rows += 1;
         if scratch.times.len() == CHUNK_ROWS {
-            flush_chunk(&mut out, &mut current_offset, &mut scratch, &mut chunks)?;
+            flush_chunk(&mut out, &mut current_offset, scratch, &mut chunks)?;
         }
     }
 
+    let Some(channel_count) = channels else {
+        return Err("CSV 为空".into());
+    };
+    let mut scratch = scratch.unwrap();
     flush_chunk(&mut out, &mut current_offset, &mut scratch, &mut chunks)?;
+    let mut pyramid = pyramid.unwrap();
     let level_count = pyramid.finish()?;
     super::set_convert_progress(progress_key, 0.9);
     out.flush().map_err(|e| format!("刷新波形文件失败：{e}"))?;
@@ -548,7 +601,12 @@ fn ingest_csv(
     } else {
         0.0
     };
+    let mut header_ranges = [(f64::INFINITY, f64::NEG_INFINITY); MAX_CHANNELS];
+    for (c, range) in ranges.iter().enumerate().take(channel_count) {
+        header_ranges[c] = *range;
+    }
     let header = Header {
+        channels: channel_count,
         rows,
         invalid,
         chunk_rows: CHUNK_ROWS as u64,
@@ -557,7 +615,7 @@ fn ingest_csv(
         pyramid_levels: level_count as u64,
         span,
         step,
-        ranges,
+        ranges: header_ranges,
         level_offsets,
         level_counts,
         source_size,

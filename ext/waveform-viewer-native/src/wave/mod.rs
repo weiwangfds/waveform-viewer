@@ -24,19 +24,15 @@ use format::{get_f32, ChunkInfo, Header};
 pub(crate) use format::open_wave;
 pub(crate) use ingest::convert_csv_file;
 
-pub const CHANNELS: usize = 7;
+pub const MAX_CHANNELS: usize = 64;
 pub(crate) const MATH_CHANNELS: usize = 2;
-pub(crate) const MATH_CHANNEL: usize = CHANNELS;
-pub(crate) const REF_CHANNEL: usize = CHANNELS + MATH_CHANNELS;
-pub(crate) const TOTAL_CHANNELS: usize = CHANNELS + MATH_CHANNELS + 1;
 pub const CHUNK_ROWS: usize = 65_536;
 pub const PYRAMID_BASE: usize = 16;
 pub const MAX_LEVELS: usize = 12;
-pub(crate) const HEADER_SIZE: usize = 1024;
-pub(crate) const MAGIC: &[u8; 8] = b"NSHWAVE1";
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const HEADER_SIZE: usize = 2048;
+pub(crate) const MAGIC: &[u8; 8] = b"NSHWAVE2";
+pub(crate) const VERSION: u32 = 2;
 pub(crate) const CHUNK_INDEX_ENTRY: usize = 32;
-pub(crate) const BUCKET_BYTES: usize = 8 + CHANNELS * 4 * 4; // time_first + 7 × (first, min, max, last)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MathChannel {
@@ -100,10 +96,13 @@ struct ReferenceOpen {
 
 impl ReferenceOpen {
     fn opened(config: &ReferenceConfig) -> Result<Self, String> {
-        if config.path.is_empty() || config.channel >= CHANNELS {
+        if config.path.is_empty() {
             return Err("参考波形来源无效".to_owned());
         }
         let opened = open_wave(&config.path)?;
+        if config.channel >= opened.header.channels {
+            return Err("参考波形通道超出范围".to_owned());
+        }
         Ok(Self {
             header: opened.header,
             chunks: opened.chunks,
@@ -144,7 +143,7 @@ impl ReferenceOpen {
             .chunks
             .get(ci)
             .ok_or_else(|| "参考波形数据块索引越界".to_owned())?;
-        let count = chunk.rows as usize * CHANNELS;
+        let count = chunk.rows as usize * self.header.channels;
         let mut buf = vec![0u8; count * 4];
         let offset = chunk.offset + chunk.rows as u64 * 8;
         self.file
@@ -175,7 +174,7 @@ impl ReferenceOpen {
 
     fn value_at(&mut self, channel: usize, index: usize) -> Result<f64, String> {
         let n = self.header.rows as usize;
-        if index >= n || channel >= CHANNELS {
+        if index >= n || channel >= self.header.channels {
             return Ok(f64::NAN);
         }
         let chunk_rows = self.header.chunk_rows as usize;
@@ -536,7 +535,7 @@ impl WaveFile {
             .chunks
             .get(ci)
             .ok_or_else(|| "数据块索引越界".to_owned())?;
-        let count = chunk.rows as usize * CHANNELS;
+        let count = chunk.rows as usize * self.header.channels;
         let mut buf = vec![0u8; count * 4];
         let offset = chunk.offset + chunk.rows as u64 * 8;
         let file = self.opened_file()?;
@@ -561,8 +560,9 @@ impl WaveFile {
             return Ok(());
         }
         let count = (total - first).min(BUCKET_TILE);
-        let offset = self.header.level_offsets[level] + (first as u64) * BUCKET_BYTES as u64;
-        let mut buf = vec![0u8; count * BUCKET_BYTES];
+        let bucket_bytes = self.header.bucket_bytes();
+        let offset = self.header.level_offsets[level] + (first as u64) * bucket_bytes as u64;
+        let mut buf = vec![0u8; count * bucket_bytes];
         let file = self.opened_file()?;
         file.seek(SeekFrom::Start(offset))
             .map_err(|e| e.to_string())?;
@@ -587,17 +587,19 @@ impl WaveFile {
         let Some(math) = self.math.get(slot).copied().flatten() else {
             return false;
         };
-        math.a < CHANNELS && (!math_needs_b(math.op) || math.b < CHANNELS)
+        let channels = self.header.channels;
+        math.a < channels && (!math_needs_b(math.op) || math.b < channels)
     }
 
     fn valid_channel(&self, channel: usize) -> bool {
-        if channel < CHANNELS {
+        let channels = self.header.channels;
+        if channel < channels {
             return true;
         }
-        if channel >= MATH_CHANNEL && channel < MATH_CHANNEL + MATH_CHANNELS {
-            return self.valid_math(channel - MATH_CHANNEL);
+        if channel >= channels && channel < channels + MATH_CHANNELS {
+            return self.valid_math(channel - channels);
         }
-        channel == REF_CHANNEL && self.reference.is_some()
+        channel == channels + MATH_CHANNELS && self.reference.is_some()
     }
 
     fn ensure_reference(&mut self) -> Result<(), String> {
@@ -682,12 +684,13 @@ impl WaveFile {
         if index >= self.header.rows as usize {
             return Ok(f64::NAN);
         }
-        if channel >= MATH_CHANNEL && channel < MATH_CHANNEL + MATH_CHANNELS {
-            let slot = channel - MATH_CHANNEL;
+        let channels = self.header.channels;
+        if channel >= channels && channel < channels + MATH_CHANNELS {
+            let slot = channel - channels;
             let Some(math) = self.math.get(slot).copied().flatten() else {
                 return Ok(f64::NAN);
             };
-            if math.a >= CHANNELS || (math_needs_b(math.op) && math.b >= CHANNELS) {
+            if math.a >= channels || (math_needs_b(math.op) && math.b >= channels) {
                 return Ok(f64::NAN);
             }
             let va = self.value_at(math.a, index)?;
@@ -707,10 +710,10 @@ impl WaveFile {
             };
             return Ok(f64::from(compute_math(math.op, va as f32, vb as f32)));
         }
-        if channel == REF_CHANNEL {
+        if channel == channels + MATH_CHANNELS {
             return self.reference_value_at_index(index);
         }
-        if channel >= CHANNELS {
+        if channel >= channels {
             return Ok(f64::NAN);
         }
         let chunk_rows = self.header.chunk_rows as usize;
@@ -819,7 +822,7 @@ impl WaveFile {
         bucket: usize,
         channel: usize,
     ) -> Result<(f32, f32), String> {
-        if level >= MAX_LEVELS || channel >= CHANNELS {
+        if level >= MAX_LEVELS || channel >= self.header.channels {
             return Ok((f32::INFINITY, f32::NEG_INFINITY));
         }
         let tile = bucket / BUCKET_TILE;
@@ -827,7 +830,8 @@ impl WaveFile {
         let Some(buf) = self.tile_cache.find(&(level, tile)) else {
             return Ok((f32::INFINITY, f32::NEG_INFINITY));
         };
-        let offset = (bucket - tile * BUCKET_TILE) * BUCKET_BYTES + 12 + channel * 16;
+        let offset =
+            (bucket - tile * BUCKET_TILE) * self.header.bucket_bytes() + 12 + channel * 16;
         if offset + 8 > buf.len() {
             return Ok((f32::INFINITY, f32::NEG_INFINITY));
         }
@@ -845,7 +849,7 @@ impl WaveFile {
         let end = end.min(n);
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
-        if pos >= end || channel >= CHANNELS {
+        if pos >= end || channel >= self.header.channels {
             return Ok((lo, hi));
         }
         let scan_raw = |this: &mut Self, p: usize, lo: &mut f64, hi: &mut f64| -> Result<(), String> {
@@ -914,12 +918,13 @@ impl WaveFile {
         if end <= start {
             return Ok(Vec::new());
         }
-        if channel >= MATH_CHANNEL && channel < MATH_CHANNEL + MATH_CHANNELS {
-            let slot = channel - MATH_CHANNEL;
+        let channels = self.header.channels;
+        if channel >= channels && channel < channels + MATH_CHANNELS {
+            let slot = channel - channels;
             let Some(math) = self.math.get(slot).copied().flatten() else {
                 return Ok(Vec::new());
             };
-            if math.a >= CHANNELS || (math_needs_b(math.op) && math.b >= CHANNELS) {
+            if math.a >= channels || (math_needs_b(math.op) && math.b >= channels) {
                 return Ok(Vec::new());
             }
             let av = self.channel_values(ci, math.a, start, end)?;
@@ -949,10 +954,10 @@ impl WaveFile {
                 .map(|(i, &a)| compute_math(math.op, a, bv.get(i).copied().unwrap_or(0.0)))
                 .collect());
         }
-        if channel == REF_CHANNEL {
+        if channel == channels + MATH_CHANNELS {
             return self.reference_chunk_values(ci, start, end);
         }
-        if channel >= CHANNELS {
+        if channel >= channels {
             return Ok(Vec::new());
         }
         if let Some(values) = self.value_cache.find(&ci) {
@@ -1315,14 +1320,15 @@ impl WaveFile {
 
     /// Values of every channel at the sample nearest `time` (microseconds).
     pub fn values_at(&mut self, time: f64) -> Vec<f64> {
-        let mut count = CHANNELS;
+        let channels = self.header.channels;
+        let mut count = channels;
         for (slot, math) in self.math.iter().enumerate() {
             if math.is_some() {
-                count = count.max(MATH_CHANNEL + slot + 1);
+                count = count.max(channels + slot + 1);
             }
         }
         if self.reference.is_some() {
-            count = TOTAL_CHANNELS;
+            count = channels + MATH_CHANNELS + 1;
         }
         let n = self.header.rows as usize;
         let Some(index) = self.nearest_index(time) else {
@@ -1343,7 +1349,7 @@ impl WaveFile {
             };
             let rows = chunk.rows as usize;
             let values = self.value_cache.find(&ci).unwrap();
-            let mut out: Vec<f64> = (0..CHANNELS)
+            let mut out: Vec<f64> = (0..channels)
                 .map(|channel| {
                     let value = values
                         .get(channel * rows + local)
@@ -1356,7 +1362,7 @@ impl WaveFile {
                     }
                 })
                 .collect();
-            for channel in CHANNELS..count {
+            for channel in channels..count {
                 out.push(self.value_at(channel, index).unwrap_or(f64::NAN));
             }
             return out;
@@ -1563,20 +1569,20 @@ impl WaveFile {
         .map_err(|error| error.to_string())?
     }
 
-    /// Configures the first virtual math channel M (channel index 7).
+    /// Configures the first virtual math channel M, at channel index `channels`.
     ///
     /// `enabled` is 0 to disable or nonzero to enable. `op`: 0 add, 1 subtract,
     /// 2 multiply, 3 divide, 4 invert (-A), 5 abs (|A|), 6 square (A²),
-    /// 7 A − reference. `a` and `b` are analog channel indices 0..6.
+    /// 7 A − reference. `a` and `b` are physical channel indices `0..channels`.
     pub fn set_math(&mut self, enabled: f64, op: f64, a: f64, b: f64) {
         self.set_math_channel(0.0, enabled, op, a, b);
     }
 
-    /// Configures virtual math channel `slot` (0 = M at channel 7, 1 = M2 at channel 8).
+    /// Configures virtual math channel `slot` (`0 = M`, `1 = M2`).
     ///
     /// `enabled` is 0 to disable or nonzero to enable. `op`: 0 add, 1 subtract,
     /// 2 multiply, 3 divide, 4 invert (-A), 5 abs (|A|), 6 square (A²),
-    /// 7 A − reference. `a` and `b` are analog channel indices 0..6.
+    /// 7 A − reference. `a` and `b` are physical channel indices `0..channels`.
     pub fn set_math_channel(&mut self, slot: f64, enabled: f64, op: f64, a: f64, b: f64) {
         if !self.ready() || !slot.is_finite() {
             return;
@@ -1590,12 +1596,13 @@ impl WaveFile {
             self.math[slot_index] = None;
             return;
         }
+        let channels = self.header.channels as f64;
         if !a.is_finite()
             || !b.is_finite()
             || a < 0.0
-            || a >= CHANNELS as f64
+            || a >= channels
             || b < 0.0
-            || b >= CHANNELS as f64
+            || b >= channels
         {
             self.math[slot_index] = None;
             return;
@@ -1612,10 +1619,10 @@ impl WaveFile {
         });
     }
 
-    /// Configures the reference waveform overlay at channel index 9.
+    /// Configures the reference waveform overlay at channel index `channels + 2`.
     ///
     /// `enabled` is 0 to disable or nonzero to enable. `path` is a `.wfm`
-    /// cache path and `channel` is a physical channel 0..6 from that file.
+    /// cache path and `channel` is a physical channel from that file.
     pub fn set_reference(&mut self, enabled: f64, path: String, channel: f64) {
         if !self.ready() {
             return;
@@ -1625,7 +1632,7 @@ impl WaveFile {
             || path.is_empty()
             || !channel.is_finite()
             || channel < 0.0
-            || channel >= CHANNELS as f64
+            || channel >= MAX_CHANNELS as f64
         {
             self.reference = None;
             self.reference_data = None;
@@ -1668,7 +1675,7 @@ impl WaveFile {
             return vec![f64::INFINITY, f64::NEG_INFINITY];
         }
         let s = channel as usize;
-        if s >= CHANNELS {
+        if s >= self.header.channels {
             if !self.valid_channel(s) {
                 return vec![f64::INFINITY, f64::NEG_INFINITY];
             }
@@ -1759,7 +1766,7 @@ impl WaveFile {
             return Ok(String::new());
         }
         let samples = i1 - i0;
-        if s >= CHANNELS {
+        if s >= self.header.channels {
             if samples <= cols.saturating_mul(2) {
                 self.raw_trace(s, x0, x1, y0, y1, left, top, width, height, i0, i1)
             } else {

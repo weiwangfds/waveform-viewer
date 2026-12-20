@@ -2,7 +2,7 @@ import { Canvas, computed, effect, signal, Text, token, View, type Accessor } fr
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { isDark, type ChartTheme } from "nsh-o11y";
-import { CHANNELS, channelColor, computeChannelSpectrum, formatFrequencyHz, mathRevision } from "./scopeData";
+import { channelColor, channelIds, channelLabel, computeChannelSpectrum, formatFrequencyHz, mathRevision, meta } from "./scopeData";
 import { FloatingPanel, type FloatingPanelBounds } from "./FloatingPanel";
 
 const WINDOWS = [
@@ -34,6 +34,10 @@ interface SpectrumRequest {
 
 export function SpectrumPanel(props: SpectrumPanelProps) {
   const channel = signal(0);
+  const channelCount = computed(() => meta()?.channels ?? 0);
+  const channels = computed(() =>
+    channelIds(channelCount()).filter((index) => props.visibleChannels()[index]),
+  );
   const windowId = signal(1);
   const data = signal<{ key: string; values: number[] } | null>(null);
   const activeChannel = computed(() => {
@@ -176,7 +180,7 @@ export function SpectrumPanel(props: SpectrumPanelProps) {
             <Text class="text-muted-foreground" style={{ fontSize: 10, color: token("muted-foreground") }}>
               {t("viewer.channels")}
             </Text>
-            <Each of={CHANNELS.map((_, index) => index).filter((index) => props.visibleChannels()[index])}>
+            <Each of={channels()}>
               {(index) => {
                 const idx = index();
                 const active = () => activeChannel() === idx;
@@ -184,7 +188,7 @@ export function SpectrumPanel(props: SpectrumPanelProps) {
                   <View
                     role="button"
                     testID={`spectrum-channel-${idx}`}
-                    accessibilityLabel={`${CHANNELS[idx].label} ${t("viewer.channels")}`}
+                    accessibilityLabel={`${channelLabel(idx, channelCount())} ${t("viewer.channels")}`}
                     accessibilityState={{ selected: active() }}
                     onPress={() => channel.set(idx)}
                     style={{
@@ -206,7 +210,7 @@ export function SpectrumPanel(props: SpectrumPanelProps) {
                         color: active() ? "#ffffff" : token("foreground"),
                       }}
                     >
-                      {CHANNELS[idx].label}
+                      {channelLabel(idx, channelCount())}
                     </Text>
                   </View>
                 );

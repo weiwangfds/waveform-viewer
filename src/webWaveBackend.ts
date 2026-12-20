@@ -5,6 +5,7 @@ import {
   type WaveBackend,
   type WaveEngine,
 } from "./waveEngine";
+import { totalChannelCount } from "./scopeData";
 
 export type MathSlotConfig = {
   enabled: boolean;
@@ -24,7 +25,6 @@ export interface WebBackendOptions {
   apiBase?: string;
 }
 
-const DEFAULT_TOTAL_CHANNELS = 10;
 const TRACE_CACHE_LIMIT = 192;
 const VALUES_CACHE_LIMIT = 96;
 const SAMPLE_CACHE_LIMIT = 512;
@@ -164,6 +164,8 @@ class WebWaveEngine implements WaveEngine {
   private readonly id: string;
   private readonly apiBase: string;
   private readonly rows: number;
+  private readonly channels: number;
+  private readonly totalChannels: number;
   private readonly step: number;
   private readonly span: number;
   private readonly initialRanges: Array<[number, number]>;
@@ -195,9 +197,11 @@ class WebWaveEngine implements WaveEngine {
     this.id = id;
     this.apiBase = apiBase;
     this.rows = Math.max(0, Math.floor(values[0] ?? 0));
+    this.channels = Math.max(1, Math.floor(values[1] ?? 1));
+    this.totalChannels = totalChannelCount(this.channels);
     this.step = Number.isFinite(values[3]) && (values[3] ?? 0) > 0 ? values[3] : 0;
     this.span = Number.isFinite(values[2]) ? values[2] : 0;
-    this.initialRanges = Array.from({ length: DEFAULT_TOTAL_CHANNELS }, (_, index) => {
+    this.initialRanges = Array.from({ length: this.totalChannels }, (_, index) => {
       const min = values[5 + index * 2];
       const max = values[6 + index * 2];
       return [
@@ -354,7 +358,7 @@ class WebWaveEngine implements WaveEngine {
         }
       }
     }
-    return fallback ?? Array.from({ length: DEFAULT_TOTAL_CHANNELS }, () => NaN);
+    return fallback ?? Array.from({ length: this.totalChannels }, () => NaN);
   }
 
   private flushValues(group: string): void {

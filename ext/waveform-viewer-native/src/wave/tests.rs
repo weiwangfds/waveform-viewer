@@ -7,6 +7,7 @@ use super::ingest::{convert_csv_file, parse_number};
 use super::*;
 
 static TEST_TMP: AtomicU64 = AtomicU64::new(1);
+const CHANNELS: usize = 7;
     fn temp_file(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "nsh-wave-test-{}-{}-{}",
@@ -91,6 +92,50 @@ static TEST_TMP: AtomicU64 = AtomicU64::new(1);
         assert!(raw.starts_with('M'));
         let _ = fs::remove_file(csv);
         let _ = fs::remove_file(wfm);
+    }
+
+    #[test]
+    fn csv_channel_count_follows_columns() {
+        for channel_count in [1usize, 3, 10] {
+            let csv = temp_file(&format!("columns-{channel_count}.csv"));
+            let wfm = temp_file(&format!("columns-{channel_count}.wfm"));
+            let rows = 64usize;
+            let mut text = String::new();
+            for i in 0..rows {
+                text.push_str(&format!("{:.12E}", i as f64 * 1e-6));
+                for c in 0..channel_count {
+                    let value = (c as f64 + 1.0) + i as f64 * 0.001 * (c as f64 + 1.0);
+                    text.push_str(&format!(", {value:.7E}"));
+                }
+                text.push('\n');
+            }
+            fs::write(&csv, text).unwrap();
+            let meta = convert_csv_file(
+                csv.to_string_lossy().as_ref(),
+                wfm.to_string_lossy().as_ref(),
+            )
+            .unwrap();
+            assert_eq!(meta[1] as usize, channel_count);
+            assert_eq!(meta.len(), 5 + channel_count * 2);
+            let mut wave = open_test_wave(&wfm);
+            assert_eq!(wave.header.channels, channel_count);
+            assert!((wave.y(0.0, 0.0) - 1.0).abs() < 1e-5);
+            assert!((wave.y((channel_count - 1) as f64, 0.0) - channel_count as f64).abs() < 1e-5);
+            assert!(wave.y(channel_count as f64, 0.0).is_nan());
+            if channel_count > 1 {
+                wave.set_math(1.0, 0.0, 0.0, 1.0);
+                assert!((wave.y(channel_count as f64, 0.0) - 3.0).abs() < 1e-5);
+            }
+            let trace = wave
+                .trace(
+                    (channel_count - 1) as f64,
+                    vec![0.0, wave.header.span, 0.0, channel_count as f64 + 1.0, 0.0, 0.0, 100.0, 80.0, 1.0],
+                )
+                .unwrap();
+            assert!(trace.starts_with('M') && trace.len() > 4);
+            let _ = fs::remove_file(csv);
+            let _ = fs::remove_file(wfm);
+        }
     }
 
     #[test]

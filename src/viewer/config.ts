@@ -1,5 +1,3 @@
-import { CHANNELS, MAX_CHANNELS } from "../scopeData";
-
 export const segmentedStyle = {
   flexDirection: "row" as const,
   alignItems: "center" as const,
@@ -46,8 +44,6 @@ export const iconSegmentButtonStyle = {
   justifyContent: "center" as const,
 };
 
-export const CHANNEL_IDS = Array.from({ length: MAX_CHANNELS }, (_, index) => index);
-export const ALL_CHANNEL_IDS = CHANNELS.map((_, index) => index);
 export const CHANNEL_NAMES_KEY = "channel-names";
 export const AUTO_RANGE_KEY = "auto-range";
 

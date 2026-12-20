@@ -15,8 +15,39 @@ permissions:
   contents: read
 
 jobs:
+  meta:
+    name: Resolve release version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="${INPUT_TAG}"
+          fi
+          if [ -n "${tag}" ]; then
+            version="${tag#v}"
+          else
+            version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' nsh.json | head -n1)"
+            version="${version:-0.0.0}"
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
   build:
     name: Package ${{ matrix.target }}
+    needs: meta
     strategy:
       fail-fast: false
       matrix:
@@ -61,30 +92,12 @@ jobs:
         shell: pwsh
         run: choco install innosetup --no-progress -y
 
-      - name: Resolve version
-        id: version
-        shell: bash
-        run: |
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            tag="${GITHUB_REF_NAME}"
-          else
-            tag="${{ github.event.inputs.tag }}"
-          fi
-          if [ -n "${tag}" ]; then
-            version="${tag#v}"
-          else
-            version="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' nsh.json | head -n1)"
-            version="${version:-0.0.0}"
-          fi
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-
       - name: Package application
         shell: bash
         run: |
           nsh package \
             --target ${{ matrix.target }} \
-            --app-version "${{ steps.version.outputs.version }}" \
+            --app-version "${{ needs.meta.outputs.version }}" \
             --build "${{ github.run_number }}" \
             ${{ matrix.package_args }} \
             --out dist
@@ -94,7 +107,7 @@ jobs:
         shell: bash
         run: |
           if ! compgen -G "dist/*.tar.gz" > /dev/null; then
-            archive="dist/waveform-viewer-${{ steps.version.outputs.version }}-macos-universal.tar.gz"
+            archive="dist/waveform-viewer-${{ needs.meta.outputs.version }}-macos-universal.tar.gz"
             tar -czf "$archive" -C dist waveform-viewer.app
           fi
 
@@ -108,26 +121,30 @@ jobs:
             dist/*.exe
           if-no-files-found: error
 
+  docker:
+    name: Build Web Docker Image
+    needs: meta
+    if: needs.meta.outputs.tag != ''
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/web-docker.yml
+    with:
+      version_tag: ${{ needs.meta.outputs.tag }}
+      artifact_name: waveform-viewer-web-docker-image
+
   release:
     name: Publish GitHub Release
-    needs: build
-    if: github.event_name == 'push' || github.event.inputs.tag != ''
+    needs:
+      - meta
+      - build
+      - docker
+    if: needs.meta.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Resolve release tag
-        id: version
-        run: |
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
-            tag="${GITHUB_REF_NAME}"
-          else
-            tag="${{ github.event.inputs.tag }}"
-          fi
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-
-      - name: Download package artifacts
+      - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
           path: release
@@ -137,11 +154,10 @@ jobs:
         run: find release -maxdepth 1 -type f -printf '%f\n' | sort
 
       - name: Create GitHub Release
-        if: steps.version.outputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: Waveform Viewer ${{ steps.version.outputs.version }}
+          tag_name: ${{ needs.meta.outputs.tag }}
+          name: Waveform Viewer ${{ needs.meta.outputs.version }}
           generate_release_notes: true
-          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          prerelease: ${{ contains(needs.meta.outputs.version, '-') }}
           files: release/*

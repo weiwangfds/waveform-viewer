@@ -1,12 +1,27 @@
 name: Build Web Docker Image
 
 on:
+  workflow_call:
+    inputs:
+      version_tag:
+        description: "Version tag to apply to the image (for example v1.2.0); leave empty for latest + sha"
+        required: false
+        type: string
+        default: ""
+      artifact_name:
+        description: "Name of the uploaded Docker image artifact"
+        required: false
+        type: string
+        default: waveform-viewer-web-docker-image
   workflow_dispatch:
+    inputs:
+      version_tag:
+        description: "Optional version tag (for example v1.2.0); leave empty for latest + sha"
+        required: false
+        default: ""
   push:
     branches:
       - main
-    tags:
-      - "v*"
     paths:
       - "Dockerfile"
       - "docker-compose.yml"
@@ -14,10 +29,15 @@ on:
       - "AppWeb.tsx"
       - "nsh.json"
       - "nsh.lock"
+      - "icon.svg"
+      - "theme.json"
+      - "tsconfig.json"
+      - "web-host.js"
       - "src/**"
       - "locales/**"
       - "ext/**"
       - "server/**"
+      - "config/**"
       - ".github/workflows/web-docker.yml"
 
 permissions:
@@ -44,8 +64,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Compute image tags
+        id: tags
+        env:
+          VERSION_TAG: ${{ inputs.version_tag }}
+        run: |
+          set -euo pipefail
+          tags="${IMAGE_NAME}:${GITHUB_SHA}"
+          if [ -n "${VERSION_TAG}" ]; then
+            tags="${tags}"$'\n'"${IMAGE_NAME}:${VERSION_TAG}"
+            case "${VERSION_TAG}" in
+              *-*) ;;
+              *) tags="${tags}"$'\n'"${IMAGE_NAME}:latest" ;;
+            esac
+            save_ref="${IMAGE_NAME}:${VERSION_TAG}"
+            image_version="${VERSION_TAG}"
+          else
+            tags="${tags}"$'\n'"${IMAGE_NAME}:latest"
+            save_ref="${IMAGE_NAME}:${GITHUB_SHA}"
+            image_version="${GITHUB_SHA}"
+          fi
+          {
+            echo "list<<__TAGS__"
+            printf '%s\n' "${tags}"
+            echo "__TAGS__"
+            echo "save_ref=${save_ref}"
+            echo "image_version=${image_version}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and push Docker image
-        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -54,17 +101,21 @@ jobs:
             RUST_IMAGE=rust:1.98-bookworm
             DEBIAN_IMAGE=debian:bookworm-slim
             APT_MIRROR=deb.debian.org
-          tags: |
-            ${{ env.IMAGE_NAME }}:latest
-            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          tags: ${{ steps.tags.outputs.list }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.image_version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Export compressed Docker image package
+        env:
+          SAVE_REF: ${{ steps.tags.outputs.save_ref }}
         run: |
           set -euxo pipefail
-          docker pull "${IMAGE_NAME}:${GITHUB_SHA}"
-          docker save "${IMAGE_NAME}:${GITHUB_SHA}" | gzip -9 > waveform-viewer-web-image.tar.gz
+          docker pull "${SAVE_REF}"
+          docker save "${SAVE_REF}" | gzip -9 > waveform-viewer-web-image.tar.gz
           sha256sum waveform-viewer-web-image.tar.gz > waveform-viewer-web-image.tar.gz.sha256
           ls -lh waveform-viewer-web-image.tar.gz
           cat waveform-viewer-web-image.tar.gz.sha256
@@ -72,7 +123,7 @@ jobs:
       - name: Upload Docker image package
         uses: actions/upload-artifact@v4
         with:
-          name: waveform-viewer-web-docker-image
+          name: ${{ inputs.artifact_name || 'waveform-viewer-web-docker-image' }}
           path: |
             waveform-viewer-web-image.tar.gz
             waveform-viewer-web-image.tar.gz.sha256
@@ -80,11 +131,16 @@ jobs:
           retention-days: 14
 
       - name: Summary
+        env:
+          TAGS: ${{ steps.tags.outputs.list }}
         run: |
           {
             echo "### Waveform Viewer Web image"
             echo ""
-            echo "- Image: \`${IMAGE_NAME}:${GITHUB_SHA}\`"
-            echo "- Image archive artifact: \`waveform-viewer-web-docker-image\`"
+            echo "- Tags:"
+            while IFS= read -r tag; do
+              [ -n "${tag}" ] && echo "  - \`${tag}\`"
+            done <<< "${TAGS}"
+            echo "- Image archive artifact: \`${{ inputs.artifact_name || 'waveform-viewer-web-docker-image' }}\`"
             echo "- Load locally: \`docker load -i waveform-viewer-web-image.tar.gz\`"
           } >> "$GITHUB_STEP_SUMMARY"

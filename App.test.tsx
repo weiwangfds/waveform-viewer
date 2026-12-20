@@ -71,6 +71,19 @@ const makeSineCsv = (rows: number) => {
   return `${lines.join("\n")}\n`;
 };
 
+const makeChannelsCsv = (rows: number, channels: number) => {
+  const lines: string[] = [];
+  for (let i = 0; i < rows; i++) {
+    const time = i * 1e-6;
+    const cells = [time.toExponential(12)];
+    for (let c = 0; c < channels; c++) {
+      cells.push((Math.sin((2 * Math.PI * i) / 100 + c * 0.25) + c * 0.1).toExponential(7));
+    }
+    lines.push(cells.join(", "));
+  }
+  return `${lines.join("\n")}\n`;
+};
+
 const makeHistogramGlobalCsv = (rows: number) => {
   const lines: string[] = [];
   for (let i = 0; i < rows; i++) {
@@ -271,6 +284,29 @@ test("loads offline act.csv waveforms in stacked lanes with labels on the left",
   expect(app.texts()).toContain("0.958");
   expect(app.texts()).toContain("-0.626");
   expect(viewRange(app)).toBe("视图 0.00 µs – 10.00 µs");
+});
+
+test("channel count follows CSV columns", async () => {
+  const app = await openUploadedScope("three-channels.csv", makeChannelsCsv(256, 3));
+  expect(app.shows("id:channel-toggle-0")).toBe(true);
+  expect(app.shows("id:channel-toggle-1")).toBe(true);
+  expect(app.shows("id:channel-toggle-2")).toBe(true);
+  expect(app.shows("id:channel-label-2")).toBe(true);
+  expect(app.shows("id:channel-toggle-3")).toBe(false);
+  expect(app.shows("id:channel-label-3")).toBe(false);
+
+  await app.press("id:math-toggle");
+  await app.waitFor("id:math-panel", { timeout: 20_000 });
+  expect(app.shows("id:math-a-2")).toBe(true);
+  expect(app.shows("id:math-a-3")).toBe(false);
+});
+
+test("CSV with more than seven channels shows every column", async () => {
+  const app = await openUploadedScope("nine-channels.csv", makeChannelsCsv(256, 9));
+  expect(app.shows("id:channel-toggle-8")).toBe(true);
+  expect(app.shows("id:channel-label-8")).toBe(true);
+  expect(app.texts()).toContain("CH8");
+  expect(app.shows("id:channel-toggle-9")).toBe(false);
 });
 
 test("channel legend toggles channel visibility", async () => {

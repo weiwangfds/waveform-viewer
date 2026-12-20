@@ -9,21 +9,21 @@ import { ContextMenuHost, openContextMenu } from "./ui/ContextMenu";
 import { LanguageToggle, defaultChannelName, localizeChannelName } from "./i18n";
 import { Hint, Icon } from "./ui/Icon";
 import {
-  CHANNELS,
-  MATH_CHANNEL,
   MATH_CHANNELS,
-  MAX_CHANNELS,
-  REF_CHANNEL,
-  TOTAL_CHANNELS,
   applyMathSlot,
   applyReference,
   channelColor,
+  channelIds,
+  channelLabel,
   emptyMeasureState,
   ensureLoaded,
   loadError,
+  mathChannelIndex,
   meta,
+  refChannelIndex,
   referenceState,
   refreshVirtualRanges,
+  totalChannelCount,
   type AnnotationAnchor,
   type AnnotationDrawTool,
   type AnnotationShapeDraft,
@@ -41,9 +41,7 @@ import {
   serializeAnnotationState,
 } from "./scope/annotations";
 import {
-  ALL_CHANNEL_IDS,
   AUTO_RANGE_KEY,
-  CHANNEL_IDS,
   CHANNEL_NAMES_KEY,
   LANE_TRANSITION,
   iconButtonStyle,
@@ -75,9 +73,10 @@ export function WaveformViewer(props: {
   files?: { name: string; path: string }[];
 }) {
   const channelInk = (index: number) => channelColor(index, colorScheme() === "dark");
-  const groups = signal<number[][]>(CHANNEL_IDS.map((index) => [index]));
-  const heights = signal<number[]>(CHANNEL_IDS.map(() => 1));
-  const fitUnits = signal<number>(CHANNEL_IDS.length);
+  const channelCount = computed(() => meta()?.channels ?? 0);
+  const groups = signal<number[][]>([]);
+  const heights = signal<number[]>([]);
+  const fitUnits = signal<number>(0);
   const view = signal<[number, number] | null>(null);
   const measurement = signal<MeasureState>(emptyMeasureState());
   const annotations = signal<AnnotationState>(emptyAnnotationState());
@@ -87,13 +86,15 @@ export function WaveformViewer(props: {
   const annotationTool = signal<AnnotationDrawTool | null>(null);
   let annotationLoadSeq = 0;
   let annotationTouched = false;
-  const visibleChannels = signal<boolean[]>(
-    Array.from({ length: TOTAL_CHANNELS }, (_, index) => index < MAX_CHANNELS),
-  );
+  const visibleChannels = signal<boolean[]>([]);
   const mergeMode = signal(false);
   const mergeSelection = signal<number[]>([]);
-  const channelNames = signal<string[]>(CHANNELS.map((_, index) => defaultChannelName(index)));
-  const displayChannelNames = computed(() => channelNames().map((name, index) => localizeChannelName(name, index)));
+  const channelNames = signal<string[]>([]);
+  const savedChannelNames = signal<string[] | null>(null);
+  const displayChannelNames = computed(() => {
+    const count = channelCount();
+    return channelNames().map((name, index) => localizeChannelName(name, index, count));
+  });
   const editingChannel = signal<number | null>(null);
   const draftName = signal("");
   const nameBeforeEdit = signal("");
@@ -146,26 +147,26 @@ export function WaveformViewer(props: {
           return;
         }
         if (!Array.isArray(parsed)) return;
-        channelNames.update((names) =>
-          names.map((name, index) => {
-            const saved = parsed[index];
-            return typeof saved === "string" && saved.trim() ? saved : name;
-          }),
-        );
+        const names = parsed.map((value) => (typeof value === "string" ? value : ""));
+        savedChannelNames.set(names);
       })
       .catch(() => {});
   });
 
   const virtualActive = (index: number): boolean => {
-    if (index >= MATH_CHANNEL && index < REF_CHANNEL) {
-      return mathSlots()[index - MATH_CHANNEL]?.enabled === true;
+    const count = channelCount();
+    if (!(count > 0)) return false;
+    if (index >= count && index < count + MATH_CHANNELS) {
+      return mathSlots()[index - count]?.enabled === true;
     }
-    if (index === REF_CHANNEL) return referenceState().enabled;
+    if (index === refChannelIndex(count)) return referenceState().enabled;
     return false;
   };
-  const legendChannelIds = computed(() =>
-    ALL_CHANNEL_IDS.filter((index) => index < MAX_CHANNELS || virtualActive(index)),
-  );
+  const legendChannelIds = computed(() => {
+    const count = channelCount();
+    if (!(count > 0)) return [];
+    return channelIds(count).filter((index) => index < count || virtualActive(index));
+  });
   const allSeparate = computed(() => groups().every((group) => group.length <= 1));
   const allMerged = computed(() => groups().length <= 1);
   const mergeGroupCount = computed(() => countMergeGroups(groups(), mergeSelection()));
@@ -209,7 +210,8 @@ export function WaveformViewer(props: {
   };
 
   const setChannelName = (index: number, name: string) => {
-    if ((displayChannelNames()[index] ?? defaultChannelName(index)) === name) return;
+    const count = channelCount();
+    if ((displayChannelNames()[index] ?? defaultChannelName(index, count)) === name) return;
     const next = channelNames().slice();
     next[index] = name;
     channelNames.set(next);
@@ -217,7 +219,7 @@ export function WaveformViewer(props: {
   };
 
   const startRenameChannel = (index: number) => {
-    const current = displayChannelNames()[index] ?? defaultChannelName(index);
+    const current = displayChannelNames()[index] ?? defaultChannelName(index, channelCount());
     renameMotion.reset();
     editingChannel.set(index);
     draftName.set(current);
@@ -236,13 +238,13 @@ export function WaveformViewer(props: {
   const commitRenameChannel = () => {
     const index = editingChannel();
     if (index === null) return;
-    setChannelName(index, draftName().trim() || defaultChannelName(index));
+    setChannelName(index, draftName().trim() || defaultChannelName(index, channelCount()));
     editingChannel.set(null);
   };
 
   const cancelRenameChannel = () => {
     const index = editingChannel();
-    if (index !== null) setChannelName(index, nameBeforeEdit() || defaultChannelName(index));
+    if (index !== null) setChannelName(index, nameBeforeEdit() || defaultChannelName(index, channelCount()));
     editingChannel.set(null);
   };
 
@@ -251,10 +253,11 @@ export function WaveformViewer(props: {
     ref: ReferenceState = referenceState(),
   ): number[] => {
     const channels: number[] = [];
+    const count = channelCount();
     slots.forEach((slot, index) => {
-      if (slot.enabled) channels.push(MATH_CHANNEL + index);
+      if (slot.enabled) channels.push(mathChannelIndex(count, index));
     });
-    if (ref.enabled && ref.path) channels.push(REF_CHANNEL);
+    if (ref.enabled && ref.path) channels.push(refChannelIndex(count));
     return channels;
   };
 
@@ -297,7 +300,7 @@ export function WaveformViewer(props: {
     const nextConfig: MathConfig = { ...previous, ...patch };
     const next = current.map((config, index) => (index === slot ? nextConfig : config));
     mathSlots.set(next);
-    const channel = MATH_CHANNEL + slot;
+    const channel = mathChannelIndex(channelCount(), slot);
     if (nextConfig.enabled !== previous.enabled) {
       setVirtualLane(channel, nextConfig.enabled);
     }
@@ -310,7 +313,7 @@ export function WaveformViewer(props: {
     referenceState.set(next);
     applyReference(next);
     if (next.enabled !== previous.enabled) {
-      setVirtualLane(REF_CHANNEL, next.enabled);
+      setVirtualLane(refChannelIndex(channelCount()), next.enabled);
     }
     refreshVirtual(mathSlots(), next);
   };
@@ -333,9 +336,51 @@ export function WaveformViewer(props: {
     return out;
   });
 
-  if (referenceState().enabled && referenceState().path) {
-    setVirtualLane(REF_CHANNEL, true);
-  }
+  let syncedChannelCount = -1;
+  let syncedChannelsKey = "";
+  effect(() => {
+    const count = channelCount();
+    if (!(count > 0)) return;
+    const saved = savedChannelNames();
+    const key = `${count}:${saved ? saved.join("\u0000") : ""}`;
+    if (key === syncedChannelsKey) return;
+    const countChanged = count !== syncedChannelCount;
+    syncedChannelsKey = key;
+    const total = totalChannelCount(count);
+    const names = Array.from({ length: total }, (_, index) => {
+      const persisted = saved?.[index];
+      return typeof persisted === "string" && persisted.trim()
+        ? persisted
+        : defaultChannelName(index, count);
+    });
+    channelNames.set(names);
+    if (!countChanged) return;
+    syncedChannelCount = count;
+    const nextGroups = Array.from({ length: count }, (_, index) => [index]);
+    const nextHeights = Array.from({ length: count }, () => 1);
+    const ref = referenceState();
+    const refActive = ref.enabled && Boolean(ref.path);
+    const refIndex = refChannelIndex(count);
+    if (refActive) {
+      nextGroups.push([refIndex]);
+      nextHeights.push(1);
+    }
+    const flags = Array.from(
+      { length: total },
+      (_, index) => index < count || (refActive && index === refIndex),
+    );
+    groups.set(nextGroups);
+    heights.set(nextHeights);
+    visibleChannels.set(flags);
+    fitUnits.set(activeWeightSum(nextGroups, nextHeights, flags));
+    mathSlots.update((slots) =>
+      slots.map((slot) => ({
+        ...slot,
+        a: Math.min(slot.a, count - 1),
+        b: Math.min(slot.b, count - 1),
+      })),
+    );
+  });
 
   const toggleAutoRange = () => {
     const next = !autoRange();
@@ -459,10 +504,14 @@ export function WaveformViewer(props: {
     const current = groups();
     const group = current.find((g) => g.includes(index)) ?? [];
     const items: MenuItem[] = [];
-    for (let j = 0; j < CHANNELS.length; j++) {
+    const count = channelCount();
+    for (const j of channelIds(count)) {
       if (j === index || group.includes(j)) continue;
-      if (j >= MAX_CHANNELS && !virtualActive(j)) continue;
-      items.push({ label: t("viewer.mergeWith", { channel: CHANNELS[j].label }), onSelect: () => mergeChannels(index, j) });
+      if (j >= count && !virtualActive(j)) continue;
+      items.push({
+        label: t("viewer.mergeWith", { channel: channelLabel(j, count) }),
+        onSelect: () => mergeChannels(index, j),
+      });
     }
     if (group.length > 1) {
       if (items.length) items.push({ type: "separator" });
@@ -827,7 +876,7 @@ export function WaveformViewer(props: {
           <Each of={legendChannelIds()}>
             {(index) => {
               const idx = index();
-              const ch = CHANNELS[idx];
+              const ch = { label: channelLabel(idx, channelCount()) };
               const selectedForMerge = () => mergeMode() && mergeSelection().includes(idx);
               return (
                 <View
@@ -896,7 +945,7 @@ export function WaveformViewer(props: {
                   <View
                     role="button"
                     testID={`channel-name-${idx}`}
-                    accessibilityLabel={t("viewer.rename", { name: displayChannelNames()[idx] ?? defaultChannelName(idx) })}
+                    accessibilityLabel={t("viewer.rename", { name: displayChannelNames()[idx] ?? defaultChannelName(idx, channelCount()) })}
                     onPress={() => startRenameChannel(idx)}
                     style={{
                       paddingLeft: 7,
@@ -922,7 +971,7 @@ export function WaveformViewer(props: {
                         opacity: visibleChannels()[idx] ? 0.82 : 0.42,
                       }}
                     >
-                      {displayChannelNames()[idx] ?? defaultChannelName(idx)}
+                      {displayChannelNames()[idx] ?? defaultChannelName(idx, channelCount())}
                     </Text>
                   </View>
                 </View>
@@ -977,7 +1026,7 @@ export function WaveformViewer(props: {
                 <Each of={mergeSelection()}>
                   {(channel) => {
                     const ci = channel();
-                    const selected = CHANNELS[ci];
+                    const selected = { label: channelLabel(ci, channelCount()) };
                     const ink = () => channelInk(ci);
                     return (
                       <View
@@ -1008,7 +1057,7 @@ export function WaveformViewer(props: {
                           {selected.label}
                         </Text>
                         <Text style={{ fontSize: 11, color: "rgba(127,127,127,0.95)" }}>
-                          {displayChannelNames()[ci] ?? defaultChannelName(ci)}
+                          {displayChannelNames()[ci] ?? defaultChannelName(ci, channelCount())}
                         </Text>
                       </View>
                     );
@@ -1081,7 +1130,7 @@ export function WaveformViewer(props: {
               }}
             />
             <Text testID="channel-name-editor-label" class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-              {t("viewer.renameChannel", { channel: CHANNELS[editingChannel() ?? 0].label })}
+              {t("viewer.renameChannel", { channel: channelLabel(editingChannel() ?? 0, channelCount()) })}
             </Text>
             <Input
               testID="channel-name-input"

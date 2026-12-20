@@ -11,11 +11,7 @@ import {
   waveSourcePath,
 } from "./waveEngine";
 
-export const MAX_CHANNELS = 7;
-export const MATH_CHANNEL = MAX_CHANNELS;
 export const MATH_CHANNELS = 2;
-export const REF_CHANNEL = MAX_CHANNELS + MATH_CHANNELS;
-export const TOTAL_CHANNELS = MAX_CHANNELS + MATH_CHANNELS + 1;
 
 // Tektronix 2/3/4/5/6 Series default channel order: yellow, cyan, red, green, orange, blue, magenta.
 // Dark-surface variants follow bright scope phosphor tones; light variants keep the same hue order darker for contrast on white.
@@ -43,20 +39,28 @@ const CHANNEL_COLORS_LIGHT = [
   "#be185d",
   "#64748b",
 ];
-export interface ChannelDef {
-  label: string;
+export function totalChannelCount(channels: number): number {
+  return channels + MATH_CHANNELS + 1;
 }
 
-export const CHANNELS: ChannelDef[] = Array.from({ length: TOTAL_CHANNELS }, (_, i) => ({
-  label:
-    i === MATH_CHANNEL
-      ? "MATH"
-      : i === MATH_CHANNEL + 1
-        ? "M2"
-        : i === REF_CHANNEL
-          ? "REF"
-          : `CH${i}`,
-}));
+export function mathChannelIndex(channels: number, slot = 0): number {
+  return channels + slot;
+}
+
+export function refChannelIndex(channels: number): number {
+  return channels + MATH_CHANNELS;
+}
+
+export function channelLabel(index: number, channels: number): string {
+  if (index === channels) return "MATH";
+  if (index === channels + 1) return "M2";
+  if (index === channels + 2) return "REF";
+  return `CH${index}`;
+}
+
+export function channelIds(channels: number): number[] {
+  return Array.from({ length: totalChannelCount(channels) }, (_, index) => index);
+}
 
 export const mathRevision = signal(0);
 
@@ -110,8 +114,10 @@ export async function refreshVirtualRanges(channels: number[]): Promise<void> {
   const wave = activeWave;
   const current = meta();
   if (!wave || !current || !(current.span > 0) || !channels.length) return;
+  const first = current.channels;
+  const total = totalChannelCount(first);
   const valid = channels.filter(
-    (channel) => Number.isInteger(channel) && channel >= MAX_CHANNELS && channel < TOTAL_CHANNELS,
+    (channel) => Number.isInteger(channel) && channel >= first && channel < total,
   );
   if (!valid.length) return;
   try {
@@ -120,7 +126,7 @@ export async function refreshVirtualRanges(channels: number[]): Promise<void> {
     const latest = meta();
     if (!latest) return;
     const ranges = latest.ranges.slice();
-    while (ranges.length < TOTAL_CHANNELS) ranges.push({ min: 0, max: 1 });
+    while (ranges.length < total) ranges.push({ min: 0, max: 1 });
     valid.forEach((channel, index) => {
       const min = flat[index * 20];
       const max = flat[index * 20 + 1];
@@ -135,7 +141,9 @@ export async function refreshVirtualRanges(channels: number[]): Promise<void> {
 }
 
 export async function refreshMathRange(): Promise<void> {
-  await refreshVirtualRanges([MATH_CHANNEL]);
+  const current = meta();
+  if (!current) return;
+  await refreshVirtualRanges([mathChannelIndex(current.channels)]);
 }
 
 export function channelColor(index: number, dark = true): string {
@@ -165,11 +173,11 @@ export { waveCachePath, waveDisplayPath, waveSourcePath };
 
 export function decodeWaveMeta(displayPath: string, values: number[]): DatasetMeta {
   const rows = Math.max(0, Math.floor(values[0] ?? 0));
-  const channels = Math.max(1, Math.floor(values[1] ?? MAX_CHANNELS));
+  const channels = Math.max(1, Math.floor(values[1] ?? 1));
   const span = Number.isFinite(values[2]) ? values[2] : 0;
   const step = Number.isFinite(values[3]) ? values[3] : 0;
   const invalid = Math.max(0, Math.floor(values[4] ?? 0));
-  const ranges: ChannelRange[] = CHANNELS.map((_, index) => {
+  const ranges: ChannelRange[] = Array.from({ length: totalChannelCount(channels) }, (_, index) => {
     const min = values[5 + index * 2];
     const max = values[6 + index * 2];
     return {
@@ -297,7 +305,16 @@ export async function computeChannelSpectrum(
   window: number,
 ): Promise<number[]> {
   const wave = activeWave;
-  if (!wave || !Number.isInteger(channel) || channel < 0 || channel >= TOTAL_CHANNELS) return [];
+  const current = meta();
+  if (
+    !wave ||
+    !current ||
+    !Number.isInteger(channel) ||
+    channel < 0 ||
+    channel >= totalChannelCount(current.channels)
+  ) {
+    return [];
+  }
   try {
     return await wave.spectrum(channel, x0, x1, window);
   } catch {
@@ -327,7 +344,16 @@ export async function computeChannelHistogram(
   bins: number,
 ): Promise<number[]> {
   const wave = activeWave;
-  if (!wave || !Number.isInteger(channel) || channel < 0 || channel >= TOTAL_CHANNELS) return [];
+  const current = meta();
+  if (
+    !wave ||
+    !current ||
+    !Number.isInteger(channel) ||
+    channel < 0 ||
+    channel >= totalChannelCount(current.channels)
+  ) {
+    return [];
+  }
   try {
     return await wave.histogram(channel, x0, x1, bins);
   } catch {
@@ -602,8 +628,9 @@ export function ensureLoaded(path: string): Promise<void> {
       }
       meta.set(decodeWaveMeta(opened.displayPath, opened.values));
       const currentRef = referenceState();
-      if (currentRef.enabled && currentRef.path) {
-        void refreshVirtualRanges([REF_CHANNEL]);
+      const currentMeta = meta();
+      if (currentRef.enabled && currentRef.path && currentMeta) {
+        void refreshVirtualRanges([refChannelIndex(currentMeta.channels)]);
       }
     } catch (error) {
       if (seq !== loadSeq) return;

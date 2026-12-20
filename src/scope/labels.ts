@@ -1,5 +1,5 @@
 import {
-  CHANNELS,
+  channelLabel,
   formatFrequency,
   formatTimeValue,
   type AnnotationState,
@@ -234,6 +234,7 @@ export function buildCursorLabel(
   hover: HoverInfo | null,
   markers: string,
   annotations = "",
+  channels = 0,
 ): string {
   const base =
     lanes.length > 1
@@ -253,7 +254,7 @@ export function buildCursorLabel(
   if (hover) {
     parts.push(
       t("scope.view.hover", {
-        channel: CHANNELS[hover.channel].label,
+        channel: channelLabel(hover.channel, channels),
         value: hover.value.toFixed(3),
         time: formatTimeValue(hover.time, span),
       }),

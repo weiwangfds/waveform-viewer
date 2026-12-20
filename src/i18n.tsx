@@ -29,24 +29,25 @@ function selectLocale(next: string): void {
   void Storage.setItem(LANGUAGE_KEY, next).catch(() => {});
 }
 
-export function defaultChannelName(index: number): string {
-  if (index === 7) return t("channel.math");
-  if (index === 8) return t("channel.math2");
-  if (index === 9) return t("channel.reference");
+export function defaultChannelName(index: number, channels: number): string {
+  if (index === channels) return t("channel.math");
+  if (index === channels + 1) return t("channel.math2");
+  if (index === channels + 2) return t("channel.reference");
   return t("channel.signal", { index });
 }
 
-export function localizeChannelName(name: string, index: number): string {
-  if (index === 7 || index === 8 || index === 9) {
-    const key = index === 7 ? "channel.math" : index === 8 ? "channel.math2" : "channel.reference";
+export function localizeChannelName(name: string, index: number, channels: number): string {
+  if (index === channels || index === channels + 1 || index === channels + 2) {
+    const key =
+      index === channels ? "channel.math" : index === channels + 1 ? "channel.math2" : "channel.reference";
     const zhName = t(key, { locale: "zh-CN" });
     const enName = t(key, { locale: "en" });
-    if (name === zhName || name === enName) return defaultChannelName(index);
+    if (name === zhName || name === enName) return defaultChannelName(index, channels);
     return name;
   }
   const zhDefault = t("channel.signal", { index, locale: "zh-CN" });
   const enDefault = t("channel.signal", { index, locale: "en" });
-  if (name === zhDefault || name === enDefault) return defaultChannelName(index);
+  if (name === zhDefault || name === enDefault) return defaultChannelName(index, channels);
   return name;
 }
 

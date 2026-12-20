@@ -1,4 +1,4 @@
-import { CHANNELS, store, type DatasetMeta } from "../scopeData";
+import { store, type DatasetMeta } from "../scopeData";
 import { GUTTER, MIN_CHANNEL_ROW_HEIGHT, MIN_LANE_HEIGHT } from "./constants";
 import type { LaneEntry, PlotRange } from "./types";
 
@@ -163,4 +163,3 @@ export function totalLaneHeight(heights: number[]): number {
   return heights.reduce((a, b) => a + b, 0);
 }
 
-export const SCOPE_CHANNEL_COUNT = CHANNELS.length;

@@ -1234,9 +1234,18 @@ async fn open_file(
     let name = sanitize_id(&raw_name)?;
     let config = request.config;
     let values = tokio::task::spawn_blocking(move || -> Result<Vec<f64>, String> {
-        let path = wfm_path(&state, &name);
-        let wave = WaveFile::open_sync(path.to_string_lossy().into_owned())?;
-        let mut wave = wave;
+        let wfm = wfm_path(&state, &name);
+        let csv = csv_path(&state, &name);
+        let wfm_string = wfm.to_string_lossy().into_owned();
+        let mut wave = match WaveFile::open_sync(wfm_string.clone()) {
+            Ok(wave) => wave,
+            Err(first_error) if csv.is_file() => {
+                // Older cache files may use a previous .wfm format; rebuild from CSV.
+                WaveFile::convert_csv_sync(&csv.to_string_lossy(), &wfm_string)?;
+                WaveFile::open_sync(wfm_string).map_err(|_| first_error)?
+            }
+            Err(error) => return Err(error),
+        };
         configure_wave(&mut wave, &state, &config);
         Ok(wave.meta_sync())
     })

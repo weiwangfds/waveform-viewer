@@ -3,7 +3,7 @@
 use std::io::Write;
 
 use super::format::{get_f32, get_f64};
-use super::{WaveFile, BUCKET_BYTES, BUCKET_TILE, PYRAMID_BASE};
+use super::{WaveFile, BUCKET_TILE, PYRAMID_BASE};
 // ---------------------------------------------------------------------------
 // SVG path helpers (M4-style min/max/first/last)
 // ---------------------------------------------------------------------------
@@ -148,7 +148,7 @@ impl WaveFile {
                 pos = stop;
                 continue;
             }
-            if channel < super::CHANNELS
+            if channel < self.header.channels
                 && self.time_cache.find(&ci).is_some()
                 && self.value_cache.find(&ci).is_some()
             {
@@ -307,7 +307,7 @@ impl WaveFile {
                 pos = stop;
                 continue;
             }
-            if channel >= super::CHANNELS {
+            if channel >= self.header.channels {
                 let times = self.time_values(ci, local_start, local_end)?;
                 let values = self.channel_values(ci, channel, local_start, local_end)?;
                 for offset in 0..count {
@@ -421,19 +421,20 @@ impl WaveFile {
         let mut col_min = f64::INFINITY;
         let mut col_max = f64::NEG_INFINITY;
         let mut col_last = 0.0f64;
+        let bucket_bytes = self.header.bucket_bytes();
         let mut bucket = b0;
         while bucket < b1 {
             let tile = bucket / BUCKET_TILE;
             self.ensure_tile(level, tile)?;
             let tile_first = tile * BUCKET_TILE;
             let tile_last = (tile_first + BUCKET_TILE).min(b1);
-            let from = (bucket - tile_first) * BUCKET_BYTES;
-            let to = (tile_last - tile_first) * BUCKET_BYTES;
+            let from = (bucket - tile_first) * bucket_bytes;
+            let to = (tile_last - tile_first) * bucket_bytes;
             let Some(buf) = self.tile_cache.find(&(level, tile)) else {
                 bucket = tile_last;
                 continue;
             };
-            for record in buf[from..to].chunks_exact(BUCKET_BYTES) {
+            for record in buf[from..to].chunks_exact(bucket_bytes) {
                 let time = get_f64(record, 0);
                 let at = 8 + channel * 16;
                 let first = get_f32(record, at);
@@ -550,19 +551,20 @@ impl WaveFile {
             }
         };
         let mut writer = PathWriter::new(count.min(65_536) * 24);
+        let bucket_bytes = self.header.bucket_bytes();
         let mut bucket = b0;
         while bucket < b1 {
             let tile = bucket / BUCKET_TILE;
             self.ensure_tile(level, tile)?;
             let tile_first = tile * BUCKET_TILE;
             let tile_last = (tile_first + BUCKET_TILE).min(b1);
-            let from = (bucket - tile_first) * BUCKET_BYTES;
-            let to = (tile_last - tile_first) * BUCKET_BYTES;
+            let from = (bucket - tile_first) * bucket_bytes;
+            let to = (tile_last - tile_first) * bucket_bytes;
             let Some(buf) = self.tile_cache.find(&(level, tile)) else {
                 bucket = tile_last;
                 continue;
             };
-            for record in buf[from..to].chunks_exact(BUCKET_BYTES) {
+            for record in buf[from..to].chunks_exact(bucket_bytes) {
                 let time = get_f64(record, 0);
                 let at = 8 + channel * 16;
                 let first = get_f32(record, at);

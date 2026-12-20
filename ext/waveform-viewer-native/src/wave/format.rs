@@ -3,7 +3,9 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use super::{CHANNELS, CHUNK_INDEX_ENTRY, CHUNK_ROWS, HEADER_SIZE, MAGIC, MAX_LEVELS, VERSION};
+use super::{
+    CHUNK_INDEX_ENTRY, CHUNK_ROWS, HEADER_SIZE, MAGIC, MAX_CHANNELS, MAX_LEVELS, VERSION,
+};
 
 const OFF_VERSION: usize = 8;
 const OFF_CHANNELS: usize = 12;
@@ -16,7 +18,9 @@ const OFF_LEVELS: usize = 56;
 const OFF_SPAN: usize = 64;
 const OFF_STEP: usize = 72;
 const OFF_RANGES: usize = 80;
-const OFF_LEVEL_OFFSETS: usize = OFF_RANGES + CHANNELS * 16;
+// Header offsets are fixed by MAX_CHANNELS so the channel count lives in the
+// header while the on-disk layout stays independent of the CSV column count.
+const OFF_LEVEL_OFFSETS: usize = OFF_RANGES + MAX_CHANNELS * 16;
 const OFF_LEVEL_COUNTS: usize = OFF_LEVEL_OFFSETS + MAX_LEVELS * 8;
 const OFF_SOURCE_SIZE: usize = OFF_LEVEL_COUNTS + MAX_LEVELS * 8;
 const OFF_SOURCE_MTIME: usize = OFF_SOURCE_SIZE + 8;
@@ -63,6 +67,7 @@ pub(crate) fn get_f64(buf: &[u8], at: usize) -> f64 {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Header {
+    pub(crate) channels: usize,
     pub(crate) rows: u64,
     pub(crate) invalid: u64,
     pub(crate) chunk_rows: u64,
@@ -71,7 +76,7 @@ pub(crate) struct Header {
     pub(crate) pyramid_levels: u64,
     pub(crate) span: f64,
     pub(crate) step: f64,
-    pub(crate) ranges: [(f64, f64); CHANNELS],
+    pub(crate) ranges: [(f64, f64); MAX_CHANNELS],
     pub(crate) level_offsets: [u64; MAX_LEVELS],
     pub(crate) level_counts: [u64; MAX_LEVELS],
     pub(crate) source_size: u64,
@@ -81,6 +86,7 @@ pub(crate) struct Header {
 impl Default for Header {
     fn default() -> Self {
         Self {
+            channels: 0,
             rows: 0,
             invalid: 0,
             chunk_rows: CHUNK_ROWS as u64,
@@ -89,7 +95,7 @@ impl Default for Header {
             pyramid_levels: 0,
             span: 0.0,
             step: 0.0,
-            ranges: [(f64::INFINITY, f64::NEG_INFINITY); CHANNELS],
+            ranges: [(f64::INFINITY, f64::NEG_INFINITY); MAX_CHANNELS],
             level_offsets: [0; MAX_LEVELS],
             level_counts: [0; MAX_LEVELS],
             source_size: 0,
@@ -99,11 +105,16 @@ impl Default for Header {
 }
 
 impl Header {
+    /// Bytes per stored pyramid bucket: `time_first` plus per-channel first/min/max/last.
+    pub(crate) fn bucket_bytes(&self) -> usize {
+        8 + self.channels * 16
+    }
+
     pub(crate) fn encode(self) -> Vec<u8> {
         let mut buf = vec![0u8; HEADER_SIZE];
         buf[0..8].copy_from_slice(MAGIC);
         put_u32(&mut buf, OFF_VERSION, VERSION);
-        put_u32(&mut buf, OFF_CHANNELS, CHANNELS as u32);
+        put_u32(&mut buf, OFF_CHANNELS, self.channels as u32);
         put_u64(&mut buf, OFF_ROWS, self.rows);
         put_u64(&mut buf, OFF_INVALID, self.invalid);
         put_u64(&mut buf, OFF_CHUNK_ROWS, self.chunk_rows);
@@ -112,9 +123,10 @@ impl Header {
         put_u64(&mut buf, OFF_LEVELS, self.pyramid_levels);
         put_f64(&mut buf, OFF_SPAN, self.span);
         put_f64(&mut buf, OFF_STEP, self.step);
-        for (c, (lo, hi)) in self.ranges.iter().enumerate() {
-            put_f64(&mut buf, OFF_RANGES + c * 16, *lo);
-            put_f64(&mut buf, OFF_RANGES + c * 16 + 8, *hi);
+        for c in 0..self.channels.min(MAX_CHANNELS) {
+            let (lo, hi) = self.ranges[c];
+            put_f64(&mut buf, OFF_RANGES + c * 16, lo);
+            put_f64(&mut buf, OFF_RANGES + c * 16 + 8, hi);
         }
         for l in 0..MAX_LEVELS {
             put_u64(&mut buf, OFF_LEVEL_OFFSETS + l * 8, self.level_offsets[l]);
@@ -134,12 +146,12 @@ impl Header {
             return Err(format!("不支持的波形文件版本：{version}"));
         }
         let channels = get_u32(buf, OFF_CHANNELS) as usize;
-        if channels != CHANNELS {
-            return Err(format!("波形通道数不匹配：{channels}"));
+        if channels == 0 || channels > MAX_CHANNELS {
+            return Err(format!("不支持的波形通道数：{channels}"));
         }
-        let mut ranges = [(f64::INFINITY, f64::NEG_INFINITY); CHANNELS];
-        for c in 0..CHANNELS {
-            ranges[c] = (
+        let mut ranges = [(f64::INFINITY, f64::NEG_INFINITY); MAX_CHANNELS];
+        for (c, range) in ranges.iter_mut().enumerate().take(channels) {
+            *range = (
                 get_f64(buf, OFF_RANGES + c * 16),
                 get_f64(buf, OFF_RANGES + c * 16 + 8),
             );
@@ -151,6 +163,7 @@ impl Header {
             level_counts[l] = get_u64(buf, OFF_LEVEL_COUNTS + l * 8);
         }
         let header = Self {
+            channels,
             rows: get_u64(buf, OFF_ROWS),
             invalid: get_u64(buf, OFF_INVALID),
             chunk_rows: get_u64(buf, OFF_CHUNK_ROWS),
@@ -172,15 +185,15 @@ impl Header {
     }
 
     pub(crate) fn meta_vec(&self) -> Vec<f64> {
-        let mut out = Vec::with_capacity(5 + CHANNELS * 2);
+        let mut out = Vec::with_capacity(5 + self.channels * 2);
         out.push(self.rows as f64);
-        out.push(CHANNELS as f64);
+        out.push(self.channels as f64);
         out.push(self.span);
         out.push(self.step);
         out.push(self.invalid as f64);
-        for (lo, hi) in self.ranges {
-            out.push(lo);
-            out.push(hi);
+        for (lo, hi) in self.ranges.iter().take(self.channels) {
+            out.push(*lo);
+            out.push(*hi);
         }
         out
     }

@@ -1,8 +1,8 @@
 import { Path2D, pixelRatio, type CanvasRenderingContext2D } from "nsh";
 import { isDark, type ChartTheme } from "nsh-o11y";
 import {
-  CHANNELS,
   channelColor,
+  channelLabel,
   formatFrequency,
   formatTimeValue,
   store,
@@ -755,7 +755,10 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
               cx.font = font;
               const lines: { text: string; color: string }[] = [
                 { text: `t = ${formatTimeValue(info.time, span)}`, color: t.text },
-                { text: `${CHANNELS[info.channel].label}  ${info.value.toFixed(3)}`, color: channelColor(info.channel, dark) },
+                {
+                  text: `${channelLabel(info.channel, m.channels)}  ${info.value.toFixed(3)}`,
+                  color: channelColor(info.channel, dark),
+                },
               ];
               let boxW = 0;
               for (const line of lines) boxW = Math.max(boxW, cx.measureText(line.text).width);
