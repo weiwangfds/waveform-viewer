@@ -12,7 +12,7 @@ export function createHost(player) {
     new Promise((resolve) => {
       const input = document.createElement("input");
       input.type = "file";
-      input.accept = ".csv,text/csv";
+      input.accept = ".csv,.tsv,.txt,text/csv,text/plain,text/tab-separated-values";
       input.multiple = true;
       input.style.display = "none";
       let answered = false;
@@ -64,6 +64,27 @@ export function createHost(player) {
     return true;
   };
 
+  const downloadFile = (args) => {
+    const { name, data, mime } = args ?? {};
+    let blob;
+    if (typeof data === "string") {
+      blob = new Blob([data], { type: mime || "text/plain;charset=utf-8" });
+    } else if (Array.isArray(data)) {
+      blob = new Blob([new Uint8Array(data)], { type: mime || "application/octet-stream" });
+    } else {
+      throw new Error("unsupported download payload");
+    }
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = String(name || "export");
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return { ok: true };
+  };
+
   return {
     async call(name, args) {
       switch (name) {
@@ -73,6 +94,8 @@ export function createHost(player) {
           return await uploadChunk(args);
         case "waveform.releaseFile":
           return releaseFile(args);
+        case "waveform.download":
+          return downloadFile(args);
         default:
           throw new Error(`no host function ${name}`);
       }

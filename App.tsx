@@ -12,6 +12,7 @@ import { WaveformViewer } from "./src/WaveformViewer";
 import { waveCachePath } from "./src/scopeData";
 import { installNativeWaveBackend } from "./src/nativeWaveBackend";
 import { annotationStorageKey } from "./src/scope/annotations";
+import { buildBatchReport } from "./src/batchReport";
 import { loadLanguage } from "./src/i18n";
 
 installNativeWaveBackend();
@@ -28,6 +29,8 @@ const DEFAULT_STORAGE_DIR = (() => {
 })();
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const WAVE_EXTENSIONS = [".csv", ".tsv", ".txt"];
+const isWaveTextName = (name: string) => WAVE_EXTENSIONS.some((ext) => name.toLowerCase().endsWith(ext));
 
 function App() {
   loadAppearance();
@@ -43,6 +46,7 @@ function App() {
   const builds = signal<BuildTask[]>([]);
   const notice = signal<Notice | null>(null);
   const uploading = signal(false);
+  const batchExporting = signal(false);
   const storageDraft = signal(DEFAULT_STORAGE_DIR);
   const storageError = signal<string | null>(null);
   const storageSaving = signal(false);
@@ -71,7 +75,7 @@ function App() {
       }
       const entries = await readdir(dir, { withFileTypes: true });
       for (const entry of entries) {
-        if (entry.isDirectory() || !entry.name.toLowerCase().endsWith(".csv")) continue;
+        if (entry.isDirectory() || !isWaveTextName(entry.name)) continue;
         const path = join(dir, entry.name);
         let size = 0;
         let mtimeMs = 0;
@@ -276,7 +280,7 @@ function App() {
         if (!nativePaths || nativePaths.length === 0) return;
         for (const sourcePath of nativePaths) {
           const name = basename(sourcePath);
-          if (!name.toLowerCase().endsWith(".csv")) {
+          if (!isWaveTextName(name)) {
             errors.push(t("app.parse.error", { name: sourcePath, error: t("app.error.csvOnly") }));
             continue;
           }
@@ -303,7 +307,7 @@ function App() {
         const picked = await Picker.pickFiles({
           multiple: true,
           limit: 20,
-          filters: [{ name: t("app.picker.csvFilter"), extensions: ["csv"] }],
+          filters: [{ name: t("app.picker.csvFilter"), extensions: ["csv", "tsv", "txt"] }],
         });
         if (!picked.length) return;
         for (const item of picked) {
@@ -312,7 +316,7 @@ function App() {
             continue;
           }
           const name = basename(item.name);
-          if (!name.toLowerCase().endsWith(".csv")) {
+          if (!isWaveTextName(name)) {
             errors.push(t("app.parse.error", { name: item.name, error: t("app.error.csvOnly") }));
             continue;
           }
@@ -514,6 +518,56 @@ function App() {
     if (dir) void loadFiles(dir);
   };
 
+  const batchExport = async () => {
+    const dir = storageDir();
+    if (!dir || batchExporting()) return;
+    const list = files().filter(
+      (file) => !builds().some((build) => build.name === file.name && build.status !== "error"),
+    );
+    if (!list.length) {
+      notice.set({ kind: "error", text: t("app.batch.empty") });
+      return;
+    }
+    batchExporting.set(true);
+    notice.set(null);
+    try {
+      const report = await buildBatchReport(
+        list.map((file) => ({
+          name: file.name,
+          path: file.path.endsWith(".wfm") || file.path.toLowerCase().endsWith(".csv") || file.path.toLowerCase().endsWith(".tsv") || file.path.toLowerCase().endsWith(".txt")
+            ? file.path
+            : waveCachePath(file.path),
+        })),
+      );
+      if (!report.files) {
+        notice.set({
+          kind: "error",
+          text: t("app.batch.failed", { error: report.failed[0]?.error ?? t("app.error.parseFailed") }),
+        });
+        return;
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const folder = join(dir, "exports", `batch_${stamp}`);
+      await WaveFiles.saveFile(join(folder, "batch-metrics.json"), new TextEncoder().encode(report.json));
+      await WaveFiles.saveFile(join(folder, "batch-metrics.csv"), new TextEncoder().encode(report.csv));
+      notice.set({
+        kind: "info",
+        text:
+          report.failed.length > 0
+            ? t("app.batch.doneFailed", {
+                count: report.files,
+                failed: report.failed.length,
+                path: folder,
+              })
+            : t("app.batch.done", { count: report.files, path: folder }),
+      });
+    } catch (error) {
+      notice.set({ kind: "error", text: t("app.batch.failed", { error: errorText(error) }) });
+    } finally {
+      batchExporting.set(false);
+    }
+  };
+
   return (
     <View style={{ flex: 1 }} class="bg-background">
       <If
@@ -542,12 +596,14 @@ function App() {
                         error={filesError()}
                         notice={notice()}
                         uploading={uploading()}
+                        batchExporting={batchExporting()}
                         builds={builds()}
                         onUpload={() => void uploadWaveforms()}
                         onRefresh={() => {
                           const dir = storageDir();
                           if (dir) void loadFiles(dir);
                         }}
+                        onBatchExport={() => void batchExport()}
                         onChangeStorage={changeStorage}
                         onOpen={openFile}
                         onRename={(file, nextName) => void renameWaveFile(file, nextName)}

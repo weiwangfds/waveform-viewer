@@ -67,6 +67,7 @@ import type { AnnotationPreview, HoverInfo, LaneEntry, PlotHit, PlotRange, Trigg
 import { t } from "nsh/i18n";
 import { AutoMeasurePanel, AUTO_MEASURE_WINDOW_ID } from "./AutoMeasurePanel";
 import { SpectrumPanel } from "./SpectrumPanel";
+import { ReportPanel } from "./ReportPanel";
 import { TriggerPanel } from "./TriggerPanel";
 import { HistogramPanel } from "./HistogramPanel";
 import { MathPanel, type ReferenceFile } from "./MathPanel";
@@ -101,6 +102,7 @@ export interface ScopeChartProps {
   boxZoom: Signal<boolean>;
   showStats: Accessor<boolean>;
   showSpectrum: Accessor<boolean>;
+  showReport: Accessor<boolean>;
   showTrigger: Accessor<boolean>;
   showHistogram: Accessor<boolean>;
   showMath: Accessor<boolean>;
@@ -110,6 +112,7 @@ export interface ScopeChartProps {
   referenceFiles: Accessor<ReferenceFile[]>;
   onStatsOpenChange: (open: boolean) => void;
   onSpectrumOpenChange: (open: boolean) => void;
+  onReportOpenChange: (open: boolean) => void;
   onTriggerOpenChange: (open: boolean) => void;
   onHistogramOpenChange: (open: boolean) => void;
   onMathOpenChange: (open: boolean) => void;
@@ -1504,6 +1507,16 @@ export function ScopeChart(props: ScopeChartProps) {
         theme={theme}
         container={chartSize}
         onOpenChange={props.onSpectrumOpenChange}
+      />
+
+      <ReportPanel
+        open={props.showReport}
+        range={rangeView}
+        visibleChannels={props.visibleChannels}
+        channelNames={props.channelNames}
+        theme={theme}
+        container={chartSize}
+        onOpenChange={props.onReportOpenChange}
       />
 
       <TriggerPanel

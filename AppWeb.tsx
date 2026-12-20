@@ -6,6 +6,8 @@ import { WaveformViewer } from "./src/WaveformViewer";
 import { loadAppearance } from "./src/appearance";
 import { loadLanguage } from "./src/i18n";
 import { annotationStorageKey } from "./src/scope/annotations";
+import { buildBatchReport } from "./src/batchReport";
+import { saveExportFile } from "./src/exportFile";
 import {
   completeWebUpload,
   deleteWebFile,
@@ -24,6 +26,8 @@ const FILE_META_KEY = "waveform-file-meta";
 installWebWaveBackend({ apiBase: API_BASE });
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const WAVE_EXTENSIONS = [".csv", ".tsv", ".txt"];
+const isWaveTextName = (name: string) => WAVE_EXTENSIONS.some((ext) => name.toLowerCase().endsWith(ext));
 
 type WebPickedFile = {
   id: string;
@@ -55,6 +59,7 @@ function AppWeb() {
   const builds = signal<BuildTask[]>([]);
   const notice = signal<Notice | null>(null);
   const uploading = signal(false);
+  const batchExporting = signal(false);
   const pendingHostUploads = new Map<string, PendingHostUpload>();
 
   const loadFiles = async (silent = false) => {
@@ -242,7 +247,7 @@ function AppWeb() {
     let saved = 0;
     for (const item of picked) {
       const name = item.name.split(/[\\/]/).pop() ?? item.name;
-      if (!name.toLowerCase().endsWith(".csv")) {
+      if (!isWaveTextName(name)) {
         void host.call("waveform.releaseFile", { fileId: item.id }, { timeout: 1000 }).catch(() => {});
         errors.push(t("app.parse.error", { name: item.name, error: t("app.error.csvOnly") }));
         continue;
@@ -292,7 +297,7 @@ function AppWeb() {
     const picked = await Picker.pickFiles({
       multiple: true,
       limit: 20,
-      filters: [{ name: t("app.picker.csvFilter"), extensions: ["csv"] }],
+      filters: [{ name: t("app.picker.csvFilter"), extensions: ["csv", "tsv", "txt"] }],
     });
     if (!picked.length) return;
     const errors: string[] = [];
@@ -300,7 +305,7 @@ function AppWeb() {
     const uploadedAt = Date.now();
     for (const item of picked) {
       const name = item.name.split(/[\\/]/).pop() ?? item.name;
-      if (!name.toLowerCase().endsWith(".csv")) {
+      if (!isWaveTextName(name)) {
         errors.push(t("app.parse.error", { name: item.name, error: t("app.error.csvOnly") }));
         continue;
       }
@@ -490,6 +495,43 @@ function AppWeb() {
     void loadFiles();
   };
 
+  const batchExport = async () => {
+    if (batchExporting()) return;
+    const list = files().filter(
+      (file) => !builds().some((build) => build.name === file.name && build.status !== "error"),
+    );
+    if (!list.length) {
+      notice.set({ kind: "error", text: t("app.batch.empty") });
+      return;
+    }
+    batchExporting.set(true);
+    notice.set(null);
+    try {
+      const report = await buildBatchReport(list.map((file) => ({ name: file.name, path: file.path })));
+      if (!report.files) {
+        notice.set({
+          kind: "error",
+          text: t("app.batch.failed", { error: report.failed[0]?.error ?? t("app.error.parseFailed") }),
+        });
+        return;
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      await saveExportFile("", `waveform-batch-${stamp}.json`, report.json, "application/json");
+      await saveExportFile("", `waveform-batch-${stamp}.csv`, report.csv, "text/csv");
+      notice.set({
+        kind: "info",
+        text:
+          report.failed.length > 0
+            ? t("app.batch.doneFailedWeb", { count: report.files, failed: report.failed.length })
+            : t("app.batch.doneWeb", { count: report.files }),
+      });
+    } catch (error) {
+      notice.set({ kind: "error", text: t("app.batch.failed", { error: errorText(error) }) });
+    } finally {
+      batchExporting.set(false);
+    }
+  };
+
   return (
     <View style={{ flex: 1, height: "100%" }} class="bg-background">
       <Head title="Waveform Viewer Web" lang="zh-CN" />
@@ -508,9 +550,11 @@ function AppWeb() {
             error={filesError()}
             notice={notice()}
             uploading={uploading()}
+            batchExporting={batchExporting()}
             builds={builds()}
             onUpload={() => void uploadWaveforms()}
             onRefresh={() => void loadFiles()}
+            onBatchExport={() => void batchExport()}
             onChangeStorage={() => {}}
             onOpen={openFile}
             onRename={(file, nextName) => void renameWaveFile(file, nextName)}

@@ -12,6 +12,7 @@ export type IconName =
   | "box"
   | "measure"
   | "spectrum"
+  | "report"
   | "trigger"
   | "histogram"
   | "math"
@@ -266,6 +267,15 @@ export function Icon(props: IconProps) {
             cx.lineTo(12.2, 5.4);
             cx.lineTo(9.2, 5.7);
             stroke();
+            break;
+          }
+          case "report": {
+            cx.beginPath();
+            cx.roundRect(3, 1.8, 10, 12.4, 1.4);
+            stroke();
+            line(5.2, 5.6, 10.8, 5.6);
+            line(5.2, 8.2, 10.8, 8.2);
+            line(5.2, 10.8, 8.8, 10.8);
             break;
           }
           case "locate": {

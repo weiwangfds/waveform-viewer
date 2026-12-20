@@ -102,6 +102,7 @@ export function WaveformViewer(props: {
   const boxZoom = signal(false);
   const statsOpen = signal(false);
   const spectrumOpen = signal(false);
+  const reportOpen = signal(false);
   const triggerOpen = signal(false);
   const histogramOpen = signal(false);
   const mathPanelOpen = signal(false);
@@ -656,6 +657,7 @@ export function WaveformViewer(props: {
                 statsOpen.set(next);
                 if (next) {
                   spectrumOpen.set(false);
+                  reportOpen.set(false);
                   triggerOpen.set(false);
                   histogramOpen.set(false);
                   mathPanelOpen.set(false);
@@ -691,6 +693,7 @@ export function WaveformViewer(props: {
                 spectrumOpen.set(next);
                 if (next) {
                   statsOpen.set(false);
+                  reportOpen.set(false);
                   triggerOpen.set(false);
                   histogramOpen.set(false);
                   mathPanelOpen.set(false);
@@ -717,6 +720,42 @@ export function WaveformViewer(props: {
             </View>
             <View
               role="button"
+              testID="report-toggle"
+              accessibilityLabel={reportOpen() ? t("viewer.hideReport") : t("viewer.showReport")}
+              accessibilityState={{ selected: reportOpen() }}
+              tooltip={<Hint label={reportOpen() ? t("viewer.hideReport") : t("viewer.showReport")} />}
+              onPress={() => {
+                const next = !reportOpen();
+                reportOpen.set(next);
+                if (next) {
+                  statsOpen.set(false);
+                  spectrumOpen.set(false);
+                  triggerOpen.set(false);
+                  histogramOpen.set(false);
+                  mathPanelOpen.set(false);
+                  annotationsOpen.set(false);
+                  annotationTool.set(null);
+                }
+              }}
+              style={{
+                ...iconButtonStyle,
+                cursor: "pointer",
+                transitionProperty: "all",
+                transitionDuration: 140,
+                transitionTimingFunction: "ease-out",
+                borderWidth: 1,
+                borderColor: reportOpen() ? "#3b82f6" : "rgba(127,127,127,0.18)",
+                backgroundColor: reportOpen() ? "#3b82f6" : "rgba(127,127,127,0.08)",
+              }}
+              hoverStyle={{
+                backgroundColor: reportOpen() ? "rgba(59,130,246,0.9)" : "rgba(127,127,127,0.16)",
+              }}
+              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+            >
+              <Icon name="report" size={15} color={reportOpen() ? "inverse" : "foreground"} />
+            </View>
+            <View
+              role="button"
               testID="trigger-toggle"
               accessibilityLabel={triggerOpen() ? t("viewer.hideTrigger") : t("viewer.showTrigger")}
               accessibilityState={{ selected: triggerOpen() }}
@@ -727,6 +766,7 @@ export function WaveformViewer(props: {
                 if (next) {
                   statsOpen.set(false);
                   spectrumOpen.set(false);
+                  reportOpen.set(false);
                   histogramOpen.set(false);
                   mathPanelOpen.set(false);
                   annotationsOpen.set(false);
@@ -762,6 +802,7 @@ export function WaveformViewer(props: {
                 if (next) {
                   statsOpen.set(false);
                   spectrumOpen.set(false);
+                  reportOpen.set(false);
                   triggerOpen.set(false);
                   mathPanelOpen.set(false);
                   annotationsOpen.set(false);
@@ -797,6 +838,7 @@ export function WaveformViewer(props: {
                 if (next) {
                   statsOpen.set(false);
                   spectrumOpen.set(false);
+                  reportOpen.set(false);
                   triggerOpen.set(false);
                   histogramOpen.set(false);
                   annotationsOpen.set(false);
@@ -1250,6 +1292,7 @@ export function WaveformViewer(props: {
             boxZoom={boxZoom}
             showStats={statsOpen}
             showSpectrum={spectrumOpen}
+            showReport={reportOpen}
             showTrigger={triggerOpen}
             showHistogram={histogramOpen}
             showMath={mathPanelOpen}
@@ -1259,6 +1302,7 @@ export function WaveformViewer(props: {
             referenceFiles={referenceFiles}
             onStatsOpenChange={(open) => statsOpen.set(open)}
             onSpectrumOpenChange={(open) => spectrumOpen.set(open)}
+            onReportOpenChange={(open) => reportOpen.set(open)}
             onTriggerOpenChange={(open) => triggerOpen.set(open)}
             onHistogramOpenChange={(open) => histogramOpen.set(open)}
             onMathOpenChange={(open) => mathPanelOpen.set(open)}

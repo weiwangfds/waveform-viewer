@@ -31,7 +31,7 @@ pub const PYRAMID_BASE: usize = 16;
 pub const MAX_LEVELS: usize = 12;
 pub(crate) const HEADER_SIZE: usize = 2048;
 pub(crate) const MAGIC: &[u8; 8] = b"NSHWAVE2";
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 pub(crate) const CHUNK_INDEX_ENTRY: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1416,9 +1416,11 @@ impl WaveFile {
     /// One-sided FFT spectrum for `channel` over `[x0, x1]`.
     ///
     /// `window`: 0 rectangular, 1 Hann, 2 Hamming, 3 Blackman-Harris,
-    /// 4 flat-top. Returns `[bin_hz, thd_percent, fundamental_hz,
-    /// fundamental_dbv, ...dBV_bins]`, or an empty array when the range or
-    /// sample interval cannot produce a spectrum.
+    /// 4 flat-top. Returns `[bin_hz, thd_percent, peak_hz, peak_vpk,
+    /// peak_count, (peak_hz, peak_vpk)*peak_count, warning_mask, psd_factor,
+    /// ...vpk_bins]`, or an empty array when the range or sample interval
+    /// cannot produce a spectrum. `warning_mask` bits: 1 near DC, 2 near
+    /// Nyquist, 4 repeated extremes (possible clipping), 8 fewer than 16 points.
     pub async fn spectrum(
         this: Instance<Self>,
         channel: f64,

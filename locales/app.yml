@@ -3,6 +3,9 @@ _version: 2
 common.cancel:
   en: "Cancel"
   zh-CN: "取消"
+common.none:
+  en: "None"
+  zh-CN: "无"
 common.save:
   en: "Save"
   zh-CN: "保存"
@@ -375,6 +378,12 @@ viewer.hideSpectrum:
 viewer.showSpectrum:
   en: "Show FFT spectrum"
   zh-CN: "显示 FFT 频谱"
+viewer.hideReport:
+  en: "Hide compare and report"
+  zh-CN: "隐藏对比与报告"
+viewer.showReport:
+  en: "Show compare and report"
+  zh-CN: "显示对比与报告"
 viewer.hideTrigger:
   en: "Hide trigger search"
   zh-CN: "隐藏事件触发"
@@ -837,3 +846,96 @@ scope.view.withRange:
 scope.view.hover:
   en: "%{channel} %{value}, t = %{time}"
   zh-CN: "%{channel} %{value}，t = %{time}"
+scope.spectrumScale:
+  en: "Scale"
+  zh-CN: "刻度"
+scope.spectrumVpk:
+  en: "Vpk"
+  zh-CN: "Vpk"
+scope.spectrumDb:
+  en: "dB re 1 Vpk"
+  zh-CN: "dB (1 Vpk)"
+scope.spectrumPsd:
+  en: "PSD"
+  zh-CN: "PSD"
+scope.peakCandidates:
+  en: "Candidates"
+  zh-CN: "候选峰"
+scope.bandRms:
+  en: "Band RMS"
+  zh-CN: "带内有效值"
+scope.bandLow:
+  en: "Low Hz"
+  zh-CN: "下限 Hz"
+scope.bandHigh:
+  en: "High Hz"
+  zh-CN: "上限 Hz"
+scope.spectrumWarnings:
+  en: "Notes:"
+  zh-CN: "提示："
+scope.warnNearDc:
+  en: "Peak near DC; measure for longer"
+  zh-CN: "主峰靠近直流，建议增加采样时长"
+scope.warnNearNyquist:
+  en: "Peak near Nyquist; increase sample rate"
+  zh-CN: "主峰靠近奈奎斯特频率，建议提高采样率"
+scope.warnClipped:
+  en: "Repeated extremes; check clipping or flat tops"
+  zh-CN: "存在重复极值，请检查削顶或方波平台"
+scope.warnShort:
+  en: "Fewer than 16 points in range"
+  zh-CN: "选区内不足 16 点"
+scope.report:
+  en: "Compare & Report"
+  zh-CN: "对比与报告"
+report.export:
+  en: "Export"
+  zh-CN: "导出"
+report.exportJson:
+  en: "JSON"
+  zh-CN: "JSON"
+report.exportCsv:
+  en: "CSV"
+  zh-CN: "CSV"
+report.exportPng:
+  en: "PNG"
+  zh-CN: "PNG"
+report.exported:
+  en: "Exported to %{path}"
+  zh-CN: "已导出到 %{path}"
+report.exportFailed:
+  en: "Export failed: %{error}"
+  zh-CN: "导出失败：%{error}"
+report.swap:
+  en: "Swap A / B"
+  zh-CN: "交换 A / B"
+report.updating:
+  en: "Updating…"
+  zh-CN: "正在更新…"
+library.batchExport:
+  en: "Batch export"
+  zh-CN: "批量导出"
+library.batchExporting:
+  en: "Exporting…"
+  zh-CN: "正在导出…"
+library.batchExportHint:
+  en: "Export full-capture metrics for every library file as JSON and CSV"
+  zh-CN: "将库中所有波形的全记录指标汇总导出为 JSON 与 CSV"
+app.batch.empty:
+  en: "No waveform files available for batch export."
+  zh-CN: "没有可导出的波形文件。"
+app.batch.failed:
+  en: "Batch export failed: %{error}"
+  zh-CN: "批量导出失败：%{error}"
+app.batch.done:
+  en: "Exported metrics for %{count} file(s) to %{path}"
+  zh-CN: "已批量导出 %{count} 个文件的指标到 %{path}"
+app.batch.doneFailed:
+  en: "Exported %{count} file(s), %{failed} failed; saved to %{path}"
+  zh-CN: "已导出 %{count} 个文件，%{failed} 个失败；位置：%{path}"
+app.batch.doneWeb:
+  en: "Built batch report for %{count} file(s); downloads started."
+  zh-CN: "已生成 %{count} 个文件的批量报表并开始下载。"
+app.batch.doneFailedWeb:
+  en: "Built batch report for %{count} file(s), %{failed} failed; downloads started."
+  zh-CN: "已生成 %{count} 个文件的批量报表，%{failed} 个失败；已开始下载。"

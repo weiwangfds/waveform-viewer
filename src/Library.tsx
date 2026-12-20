@@ -65,9 +65,11 @@ export interface WaveLibraryProps {
   error: string | null;
   notice: Notice | null;
   uploading: boolean;
+  batchExporting?: boolean;
   builds: BuildTask[];
   onUpload: () => void;
   onRefresh: () => void;
+  onBatchExport?: () => void;
   onChangeStorage: () => void;
   onOpen: (file: WaveformFile) => void;
   onRename: (file: WaveformFile, nextName: string) => void;
@@ -263,6 +265,38 @@ export function WaveLibrary(props: WaveLibraryProps) {
                 {props.uploading ? t("library.precomputing") : t("library.uploadLabel")}
               </Text>
             </View>
+            <If when={props.onBatchExport !== undefined}>
+              <View
+                role="button"
+                testID="batch-export"
+                accessibilityLabel={t("library.batchExport")}
+                tooltip={<Hint label={t("library.batchExportHint")} />}
+                accessibilityState={{ disabled: props.batchExporting || props.files.length === 0 }}
+                onPress={() => {
+                  if (!props.batchExporting && props.files.length > 0) props.onBatchExport?.();
+                }}
+                class="bg-secondary border border-border"
+                style={{
+                  ...secondaryButton,
+                  cursor: props.batchExporting || props.files.length === 0 ? "default" : "pointer",
+                  opacity: props.batchExporting || props.files.length === 0 ? 0.6 : 1,
+                }}
+                hoverStyle={
+                  props.batchExporting || props.files.length === 0
+                    ? undefined
+                    : { backgroundColor: "rgba(127,127,127,0.14)" }
+                }
+                activeStyle={
+                  props.batchExporting || props.files.length === 0
+                    ? undefined
+                    : { opacity: 0.72, transform: "scale(0.97)" }
+                }
+              >
+                <Text class="text-secondary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                  {props.batchExporting ? t("library.batchExporting") : t("library.batchExport")}
+                </Text>
+              </View>
+            </If>
             <View
               role="button"
               testID="refresh-files"

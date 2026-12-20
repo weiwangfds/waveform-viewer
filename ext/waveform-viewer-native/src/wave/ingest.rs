@@ -1,7 +1,7 @@
 //! Streaming CSV ingestion into the .wfm chunked format with an inline M4 pyramid.
 
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -390,20 +390,544 @@ fn flush_chunk(
     Ok(())
 }
 
-/// Number of comma-separated fields in a CSV line (time + channel columns).
-fn count_csv_fields(line: &[u8]) -> usize {
-    let end = line
-        .iter()
-        .rposition(|&byte| byte != b',')
-        .map(|index| index + 1)
-        .unwrap_or(0);
-    let mut fields = 1usize;
-    for &byte in &line[..end] {
-        if byte == b',' {
-            fields += 1;
+const HEADER_SCAN_LINES: usize = 500;
+const MAX_UTF16_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum UnitKind {
+    Time(f64),
+    Volt(f64),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ColumnRole {
+    Ignore,
+    Time,
+    Channel(usize),
+}
+
+struct Fields<'a> {
+    line: &'a [u8],
+    delim: Option<u8>,
+    pos: usize,
+    done: bool,
+}
+
+impl<'a> Fields<'a> {
+    fn new(line: &'a [u8], delim: Option<u8>) -> Self {
+        Self {
+            line,
+            delim,
+            pos: 0,
+            done: false,
         }
     }
-    fields
+}
+
+fn trim_field(mut field: &[u8]) -> &[u8] {
+    while let Some((&first, rest)) = field.split_first() {
+        if matches!(first, b' ' | b'\t' | b'\r' | b'\n') {
+            field = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = field.split_last() {
+        if matches!(last, b' ' | b'\t' | b'\r' | b'\n') {
+            field = rest;
+        } else {
+            break;
+        }
+    }
+    if field.len() >= 2 && field[0] == b'"' && field[field.len() - 1] == b'"' {
+        field = &field[1..field.len() - 1];
+    }
+    field
+}
+
+impl<'a> Iterator for Fields<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let line = self.line;
+        if let Some(delim) = self.delim {
+            if self.pos > line.len() {
+                self.done = true;
+                return None;
+            }
+            let start = self.pos;
+            let mut end = start;
+            while end < line.len() && line[end] != delim {
+                end += 1;
+            }
+            if end < line.len() {
+                self.pos = end + 1;
+            } else {
+                self.pos = line.len() + 1;
+                self.done = true;
+            }
+            Some(trim_field(&line[start..end]))
+        } else {
+            while self.pos < line.len() && matches!(line[self.pos], b' ' | b'\t' | b'\r') {
+                self.pos += 1;
+            }
+            if self.pos >= line.len() {
+                self.done = true;
+                return None;
+            }
+            let start = self.pos;
+            while self.pos < line.len() && !matches!(line[self.pos], b' ' | b'\t' | b'\r') {
+                self.pos += 1;
+            }
+            Some(trim_field(&line[start..self.pos]))
+        }
+    }
+}
+
+fn unit_token_scale(lower: &str, tokens: &[(&str, f64)]) -> Option<f64> {
+    for &(token, scale) in tokens {
+        if lower.ends_with(token) {
+            let start = lower.len() - token.len();
+            let boundary = start == 0
+                || lower[..start]
+                    .chars()
+                    .last()
+                    .is_some_and(|prev| !prev.is_alphanumeric());
+            if boundary {
+                return Some(scale);
+            }
+        }
+    }
+    None
+}
+
+fn parse_unit(cell: &[u8]) -> Option<UnitKind> {
+    const TIME: &[(&str, f64)] = &[
+        ("ms", 1e-3),
+        ("µs", 1e-6),
+        ("us", 1e-6),
+        ("ns", 1e-9),
+        ("ps", 1e-12),
+        ("s", 1.0),
+    ];
+    const VOLT: &[(&str, f64)] = &[
+        ("mv", 1e-3),
+        ("µv", 1e-6),
+        ("uv", 1e-6),
+        ("kv", 1e3),
+        ("v", 1.0),
+    ];
+    let raw = String::from_utf8_lossy(cell).replace('μ', "µ");
+    let mut text = raw.trim();
+    while let Some(last) = text.chars().last() {
+        if matches!(last, ')' | ']' | '）' | '】' | ',' | ';') {
+            text = &text[..text.len() - last.len_utf8()];
+        } else {
+            break;
+        }
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    if let Some(scale) = unit_token_scale(&lower, TIME) {
+        return Some(UnitKind::Time(scale));
+    }
+    if let Some(scale) = unit_token_scale(&lower, VOLT) {
+        return Some(UnitKind::Volt(scale));
+    }
+    None
+}
+
+fn detect_delimiter(raw_lines: &[Vec<u8>]) -> Option<u8> {
+    let mut counts = [(b',', 0usize), (b';', 0usize), (b'\t', 0usize)];
+    for line in raw_lines.iter().take(64) {
+        if line.is_empty() {
+            continue;
+        }
+        for (byte, count) in counts.iter_mut() {
+            *count += line.iter().filter(|&&b| b == *byte).count();
+        }
+    }
+    let mut best: Option<(u8, usize)> = None;
+    for (byte, count) in counts {
+        if count > 0 && best.is_none_or(|(_, best_count)| count > best_count) {
+            best = Some((byte, count));
+        }
+    }
+    best.map(|(byte, _)| byte)
+}
+
+struct Layout {
+    delim: Option<u8>,
+    first: usize,
+    time_col: Option<usize>,
+    value_cols: Vec<usize>,
+    width: usize,
+    time_scale_us: f64,
+    value_scales: Vec<f64>,
+    counter: Option<(f64, f64)>,
+    sample_interval_us: Option<f64>,
+}
+
+fn detect_layout(raw_lines: &[Vec<u8>]) -> Result<Layout, String> {
+    if raw_lines.is_empty() {
+        return Err("CSV 为空".into());
+    }
+    let delim = detect_delimiter(raw_lines);
+    let fields: Vec<Vec<&[u8]>> = raw_lines
+        .iter()
+        .map(|line| {
+            if line.is_empty() {
+                Vec::new()
+            } else {
+                Fields::new(line, delim).collect()
+            }
+        })
+        .collect();
+    let numeric_cols = |index: usize| -> Vec<usize> {
+        fields[index]
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| parse_number(field).is_finite())
+            .map(|(column, _)| column)
+            .collect()
+    };
+    let cell_str = |field: &[u8]| -> String { String::from_utf8_lossy(field).trim().to_string() };
+    let cell_eq = |field: &[u8], text: &str| -> bool {
+        String::from_utf8_lossy(field)
+            .trim()
+            .eq_ignore_ascii_case(text)
+    };
+
+    // Reject FFT/spectrum exports instead of treating them as time-domain data.
+    for row in &fields {
+        for (column, cell) in row.iter().take(3).enumerate() {
+            let text = cell_str(cell).to_ascii_lowercase();
+            if (column == 0 && (text == "fft" || text == "spectrum"))
+                || (text.contains("fft") && text.len() < 18)
+            {
+                return Err("检测到 FFT / 频谱数据；请导入原始时域电压记录。".into());
+            }
+        }
+    }
+
+    // Rigol-style "Record Length" side metadata: the data live in columns 4/5.
+    let side_detected = fields
+        .iter()
+        .any(|row| row.first().is_some_and(|cell| cell_eq(cell, "record length")))
+        && fields.iter().filter(|row| row.len() >= 5).count() >= 4
+        && fields
+            .iter()
+            .filter(|row| {
+                row.len() >= 5
+                    && parse_number(row[3]).is_finite()
+                    && parse_number(row[4]).is_finite()
+            })
+            .count()
+            >= 4;
+    if side_detected {
+        let first = fields
+            .iter()
+            .position(|row| {
+                row.len() >= 5
+                    && parse_number(row[3]).is_finite()
+                    && parse_number(row[4]).is_finite()
+            })
+            .unwrap_or(0);
+        let width = fields.iter().map(|row| row.len()).max().unwrap_or(5).max(5);
+        let mut horizontal: Option<UnitKind> = None;
+        let mut vertical: Option<UnitKind> = None;
+        for row in &fields {
+            let Some(head) = row.first() else { continue };
+            let text = cell_str(head).to_ascii_lowercase();
+            if text == "horizontal units" && row.len() > 1 {
+                horizontal = parse_unit(row[1]);
+            } else if text == "vertical units" && row.len() > 1 {
+                vertical = parse_unit(row[1]);
+            }
+        }
+        let time_scale_us = match horizontal {
+            Some(UnitKind::Time(scale)) => scale * 1e6,
+            _ => 1e6,
+        };
+        let value_scale = match vertical {
+            Some(UnitKind::Volt(scale)) => scale,
+            _ => 1.0,
+        };
+        return Ok(Layout {
+            delim,
+            first,
+            time_col: Some(3),
+            value_cols: vec![4],
+            width,
+            time_scale_us,
+            value_scales: vec![value_scale],
+            counter: None,
+            sample_interval_us: None,
+        });
+    }
+
+    // First run of 4 consecutive rows sharing the same numeric columns; prefer
+    // the widest run, then the earliest one (scope preambles often contain
+    // numeric metadata lines such as "Record Length, 1000").
+    let mut data_first: Option<(usize, Vec<usize>)> = None;
+    if fields.len() >= 4 {
+        for i in 0..fields.len() - 3 {
+            let cols = numeric_cols(i);
+            if cols.is_empty() {
+                continue;
+            }
+            if (1..=3).all(|offset| numeric_cols(i + offset) == cols)
+                && data_first
+                    .as_ref()
+                    .is_none_or(|(_, best)| cols.len() > best.len())
+            {
+                data_first = Some((i, cols));
+            }
+        }
+    }
+    if data_first.is_none() {
+        const META: &[&str] = &[
+            "model",
+            "record length",
+            "sample interval",
+            "horizontal units",
+            "vertical units",
+            "start",
+            "increment",
+            "second",
+            "volt",
+        ];
+        for i in 0..fields.len() {
+            if fields[i].is_empty() {
+                continue;
+            }
+            let cols = numeric_cols(i);
+            if cols.is_empty() {
+                continue;
+            }
+            let head = cell_str(fields[i][0]).to_ascii_lowercase();
+            if META.contains(&head.as_str()) {
+                continue;
+            }
+            data_first = Some((i, cols));
+            break;
+        }
+    }
+    let Some((first, nums)) = data_first else {
+        return Err("前 500 行中未找到数值数据行，请检查文件格式与分隔符。".into());
+    };
+
+    let width = nums.iter().copied().max().unwrap_or(0) + 1;
+    let mut units: Vec<Option<UnitKind>> = vec![None; width];
+    let mut headers: Vec<String> = vec![String::new(); width];
+    let mut sample_interval_s: Option<f64> = None;
+    let mut horizontal_unit: Option<UnitKind> = None;
+    let mut vertical_unit: Option<UnitKind> = None;
+    for row in &fields[..first] {
+        if row.is_empty() {
+            continue;
+        }
+        let head = cell_str(row[0]).to_ascii_lowercase();
+        if head == "sample interval" && row.len() > 1 {
+            let value = parse_number(row[1]);
+            if value.is_finite() && value > 0.0 {
+                sample_interval_s = Some(value);
+            }
+            continue;
+        }
+        if head == "horizontal units" && row.len() > 1 {
+            horizontal_unit = parse_unit(row[1]);
+            continue;
+        }
+        if head == "vertical units" && row.len() > 1 {
+            vertical_unit = parse_unit(row[1]);
+            continue;
+        }
+        if matches!(
+            head.as_str(),
+            "model" | "record length" | "scale" | "offset" | "atten" | "trigger"
+        ) {
+            continue;
+        }
+        for (column, cell) in row.iter().enumerate().take(width) {
+            let text = cell_str(cell);
+            if text.is_empty() {
+                continue;
+            }
+            if let Some(unit) = parse_unit(cell) {
+                units[column] = Some(unit);
+            } else if parse_number(cell).is_nan() {
+                headers[column] = text;
+            }
+        }
+    }
+
+    // Rigol DS1000-style Start/Increment counter columns.
+    let mut counter: Option<(f64, f64)> = None;
+    let mut counter_value_cols: Option<Vec<usize>> = None;
+    if first >= 2 {
+        let info = &fields[first - 1];
+        let prev = &fields[first - 2];
+        if info.len() >= 4
+            && cell_eq(info[0], "second")
+            && prev.last().is_some_and(|cell| cell_eq(cell, "increment"))
+        {
+            let start = parse_number(info[info.len() - 2]);
+            let increment = parse_number(info[info.len() - 1]);
+            if start.is_finite() && increment.is_finite() && increment > 0.0 {
+                counter = Some((start, increment));
+                units[0] = Some(UnitKind::Time(1.0));
+                let values: Vec<usize> =
+                    nums.iter().copied().filter(|&column| column != 0).collect();
+                for &column in &values {
+                    if column < info.len() {
+                        if cell_eq(info[column], "volt") {
+                            units[column] = Some(UnitKind::Volt(1.0));
+                        } else if let Some(unit) = parse_unit(info[column]) {
+                            units[column] = Some(unit);
+                        }
+                    }
+                }
+                counter_value_cols = Some(values);
+            }
+        }
+    }
+
+    let (time_col, value_cols);
+    if let Some(values) = counter_value_cols {
+        time_col = Some(0);
+        value_cols = values;
+    } else if nums.len() == 1 {
+        time_col = None;
+        value_cols = vec![nums[0]];
+    } else {
+        let tc = nums
+            .iter()
+            .copied()
+            .find(|&column| matches!(units[column], Some(UnitKind::Time(_))))
+            .or_else(|| {
+                nums.iter().copied().find(|&column| {
+                    let name = headers[column].to_ascii_lowercase();
+                    name.contains("time")
+                        || name.contains("时间")
+                        || name == "x"
+                        || name.contains("horizontal")
+                })
+            })
+            .unwrap_or(nums[0]);
+        let name = headers[tc].to_ascii_lowercase();
+        if name.contains("freq") || name.contains("频率") || name.ends_with("hz") || name.ends_with("_hz") {
+            return Err("检测到频率轴；请导出时域电压数据，不能对频谱重复执行 FFT。".into());
+        }
+        time_col = Some(tc);
+        value_cols = nums
+            .iter()
+            .copied()
+            .filter(|&column| column != tc && !matches!(units[column], Some(UnitKind::Time(_))))
+            .collect();
+    }
+    if let Some(tc) = time_col {
+        if units[tc].is_none() {
+            if let Some(unit) = horizontal_unit {
+                units[tc] = Some(unit);
+            }
+        }
+    }
+    if let Some(unit) = vertical_unit {
+        if let Some(&column) = value_cols.first() {
+            if units[column].is_none() {
+                units[column] = Some(unit);
+            }
+        }
+    }
+    if let Some(&column) = value_cols.first() {
+        let name = headers[column].to_ascii_lowercase();
+        if name.contains("freq") || name.contains("频率") || name.ends_with("hz") || name.ends_with("_hz") {
+            return Err("检测到频谱数据；请导入原始时域电压记录。".into());
+        }
+    }
+    if value_cols.is_empty() {
+        return Err("CSV 没有电压通道列".into());
+    }
+    if value_cols.len() > MAX_CHANNELS {
+        return Err(format!(
+            "CSV 通道数 {} 超过上限 {MAX_CHANNELS}",
+            value_cols.len()
+        ));
+    }
+    let sample_interval_us = sample_interval_s.map(|seconds| seconds * 1e6);
+    if time_col.is_none() && sample_interval_us.is_none() {
+        return Err("缺少时间列且未找到 Sample Interval 元数据，无法重建时间轴。".into());
+    }
+    let time_scale_us = match time_col.and_then(|tc| units[tc]) {
+        Some(UnitKind::Time(scale)) => scale * 1e6,
+        _ => 1e6,
+    };
+    let value_scales: Vec<f64> = value_cols
+        .iter()
+        .map(|&column| match units[column] {
+            Some(UnitKind::Volt(scale)) => scale,
+            _ => 1.0,
+        })
+        .collect();
+    let width = width
+        .max(time_col.unwrap_or(0) + 1)
+        .max(value_cols.iter().copied().max().unwrap_or(0) + 1);
+    Ok(Layout {
+        delim,
+        first,
+        time_col,
+        value_cols,
+        width,
+        time_scale_us,
+        value_scales,
+        counter,
+        sample_interval_us,
+    })
+}
+
+fn open_text_reader(mut src: File, source_size: u64) -> Result<Box<dyn BufRead>, String> {
+    let mut probe = [0u8; 2];
+    let read = src.read(&mut probe).map_err(|e| format!("读取 CSV 失败：{e}"))?;
+    src.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("读取 CSV 失败：{e}"))?;
+    let is_utf16 = read == 2
+        && ((probe[0] == 0xFF && probe[1] == 0xFE) || (probe[0] == 0xFE && probe[1] == 0xFF));
+    if is_utf16 {
+        if source_size > MAX_UTF16_BYTES {
+            return Err("UTF-16 文本文件过大，请转换为 UTF-8 编码的 CSV。".into());
+        }
+        let mut bytes = Vec::with_capacity(source_size as usize);
+        src.read_to_end(&mut bytes)
+            .map_err(|e| format!("读取 CSV 失败：{e}"))?;
+        let little = probe[0] == 0xFF;
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| {
+                if little {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                }
+            })
+            .collect();
+        let mut text = String::with_capacity(units.len());
+        for item in char::decode_utf16(units) {
+            text.push(item.unwrap_or('\u{FFFD}'));
+        }
+        let mut out = text.into_bytes();
+        if out.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            out.drain(0..3);
+        }
+        return Ok(Box::new(BufReader::with_capacity(1 << 20, Cursor::new(out))));
+    }
+    Ok(Box::new(BufReader::with_capacity(1 << 20, src)))
 }
 
 fn ingest_csv(
@@ -421,14 +945,52 @@ fn ingest_csv(
     let mut out = BufWriter::with_capacity(1 << 20, out_file);
     let mut current_offset = HEADER_SIZE as u64;
 
-    let mut reader = BufReader::with_capacity(1 << 20, src);
-    let mut line = Vec::new();
-    let mut channels: Option<usize> = None;
-    let mut scratch: Option<ChunkScratch> = None;
-    let mut pyramid: Option<PyramidBuilder> = None;
-    let mut ranges: Vec<(f64, f64)> = Vec::new();
-    let mut values: Vec<f32> = Vec::new();
+    let mut reader = open_text_reader(src, source_size)?;
+
+    let mut raw_lines: Vec<Vec<u8>> = Vec::new();
+    let mut prefix_buf: Vec<u8> = Vec::new();
+    loop {
+        if raw_lines.len() >= HEADER_SCAN_LINES {
+            break;
+        }
+        let mut raw = Vec::new();
+        let read = reader
+            .read_until(b'\n', &mut raw)
+            .map_err(|e| format!("读取 CSV 失败：{e}"))?;
+        if read == 0 {
+            break;
+        }
+        if raw_lines.is_empty() && raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            raw.drain(0..3);
+        }
+        prefix_buf.extend_from_slice(&raw);
+        raw_lines.push(raw);
+    }
+    let layout = detect_layout(&raw_lines)?;
+    let prefix_offset: usize = raw_lines.iter().take(layout.first).map(|line| line.len()).sum();
+    let remainder = prefix_buf[prefix_offset..].to_vec();
+    drop(raw_lines);
+    let chained = Cursor::new(remainder).chain(reader);
+    let mut reader = BufReader::with_capacity(1 << 20, chained);
+
+    let channel_count = layout.value_cols.len();
+    let mut mapping = vec![ColumnRole::Ignore; layout.width];
+    if let Some(time_col) = layout.time_col {
+        if time_col < layout.width {
+            mapping[time_col] = ColumnRole::Time;
+        }
+    }
+    for (channel, &column) in layout.value_cols.iter().enumerate() {
+        if column < layout.width {
+            mapping[column] = ColumnRole::Channel(channel);
+        }
+    }
+    let mut range_acc = vec![(f64::INFINITY, f64::NEG_INFINITY); channel_count];
+    let mut values = vec![f32::NAN; channel_count];
     let mut chunks: Vec<ChunkInfo> = Vec::new();
+    let mut scratch = Some(ChunkScratch::new(channel_count));
+    let mut pyramid = Some(PyramidBuilder::new(tmp_base, channel_count));
+    let mut line = Vec::new();
 
     let mut rows: u64 = 0;
     let mut invalid: u64 = 0;
@@ -436,7 +998,7 @@ fn ingest_csv(
     let mut span = 0.0f64;
     let mut first_times = [f64::NAN; 2];
     let total_bytes = source_size.max(1);
-    let mut read_bytes = 0u64;
+    let mut read_bytes = prefix_offset as u64;
     let mut reported_bytes = 0u64;
 
     loop {
@@ -459,60 +1021,56 @@ fn ingest_csv(
         if line.is_empty() {
             continue;
         }
-        if channels.is_none() {
-            let fields = count_csv_fields(&line);
-            if fields < 2 {
-                return Err("CSV 至少需要时间列和一个通道列".into());
-            }
-            let channel_count = fields - 1;
-            if channel_count > MAX_CHANNELS {
-                return Err(format!(
-                    "CSV 通道数 {channel_count} 超过上限 {MAX_CHANNELS}"
-                ));
-            }
-            channels = Some(channel_count);
-            ranges = vec![(f64::INFINITY, f64::NEG_INFINITY); channel_count];
-            values = vec![f32::NAN; channel_count];
-            scratch = Some(ChunkScratch::new(channel_count));
-            pyramid = Some(PyramidBuilder::new(tmp_base, channel_count));
-        }
-        let channel_count = channels.unwrap();
         values.fill(f32::NAN);
-        let mut time_value = f64::NAN;
+        let mut time_us = f64::NAN;
         let mut column = 0usize;
-        let mut field_start = 0usize;
-        for p in 0..=line.len() {
-            if p == line.len() || line[p] == b',' {
-                let field = &line[field_start..p];
-                if column == 0 {
-                    time_value = parse_number(field);
-                } else if column <= channel_count {
-                    let parsed = parse_number(field);
-                    if parsed.is_finite() {
-                        let narrow = parsed as f32;
-                        if narrow.is_finite() {
-                            values[column - 1] = narrow;
+        for field in Fields::new(&line, layout.delim) {
+            if column < layout.width {
+                match mapping[column] {
+                    ColumnRole::Time => {
+                        let raw = parse_number(field);
+                        if raw.is_finite() {
+                            time_us = if let Some((start_s, increment_s)) = layout.counter {
+                                (start_s + raw * increment_s) * 1e6
+                            } else {
+                                raw * layout.time_scale_us
+                            };
+                        }
+                    }
+                    ColumnRole::Channel(channel) => {
+                        let parsed = parse_number(field);
+                        if parsed.is_finite() {
+                            let scaled = parsed * layout.value_scales[channel];
+                            let narrow = scaled as f32;
+                            if narrow.is_finite() {
+                                values[channel] = narrow;
+                            } else {
+                                invalid += 1;
+                            }
                         } else {
                             invalid += 1;
                         }
-                    } else {
-                        invalid += 1;
                     }
+                    ColumnRole::Ignore => {}
                 }
-                column += 1;
-                field_start = p + 1;
+            }
+            column += 1;
+        }
+        if layout.time_col.is_none() {
+            if let Some(step_us) = layout.sample_interval_us {
+                time_us = rows as f64 * step_us;
             }
         }
         let rel = if rows == 0 {
-            if time_value.is_finite() {
-                t0 = Some(time_value);
+            if time_us.is_finite() {
+                t0 = Some(time_us);
                 0.0
             } else {
                 f64::NAN
             }
         } else {
             match t0 {
-                Some(base) if time_value.is_finite() => (time_value - base) * 1e6,
+                Some(base) if time_us.is_finite() => time_us - base,
                 _ => f64::NAN,
             }
         };
@@ -526,11 +1084,11 @@ fn ingest_csv(
             let v = values[c];
             if v.is_finite() {
                 let wide = f64::from(v);
-                if wide < ranges[c].0 {
-                    ranges[c].0 = wide;
+                if wide < range_acc[c].0 {
+                    range_acc[c].0 = wide;
                 }
-                if wide > ranges[c].1 {
-                    ranges[c].1 = wide;
+                if wide > range_acc[c].1 {
+                    range_acc[c].1 = wide;
                 }
             }
         }
@@ -547,9 +1105,10 @@ fn ingest_csv(
         }
     }
 
-    let Some(channel_count) = channels else {
-        return Err("CSV 为空".into());
-    };
+    if rows == 0 {
+        return Err("CSV 中没有有效数据行".into());
+    }
+    let ranges = range_acc;
     let mut scratch = scratch.unwrap();
     flush_chunk(&mut out, &mut current_offset, &mut scratch, &mut chunks)?;
     let mut pyramid = pyramid.unwrap();

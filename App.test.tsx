@@ -128,8 +128,7 @@ const makeTriggerCsv = (rows: number) => {
   return `${lines.join("\n")}\n`;
 };
 
-const openUploadedScope = async (name: string, csv: string) => {
-  const dir = `/tmp/nsh-wave-analysis-${Date.now()}-${uploadSeq++}`;
+const openUploadedScopeAt = async (dir: string, name: string, csv: string) => {
   const app = await open("./App.tsx", {
     platform: "macos",
     width: 1080,
@@ -147,6 +146,50 @@ const openUploadedScope = async (name: string, csv: string) => {
   await app.waitFor("id:scope-chart", { timeout: 20_000 });
   await app.waitUntil(() => plotLabel(app).includes("视图"), { timeout: 20_000 });
   return app;
+};
+
+const openUploadedScope = (name: string, csv: string) =>
+  openUploadedScopeAt(`/tmp/nsh-wave-analysis-${Date.now()}-${uploadSeq++}`, name, csv);
+
+const makeTwoChannelCsv = (rows: number) => {
+  const lines: string[] = [];
+  for (let i = 0; i < rows; i++) {
+    const t = i * 1e-5;
+    const phase = 2 * Math.PI * 1000 * t;
+    const a = 0.5 + Math.sin(phase) + 0.1 * Math.sin(3 * phase + 0.5);
+    const b = 0.5 * Math.sin(phase + 0.5);
+    const cells = [t.toExponential(12), a.toExponential(10), b.toExponential(10)];
+    for (let c = 2; c < 7; c++) cells.push("0.0000000E+00");
+    lines.push(cells.join(", "));
+  }
+  return `${lines.join("\n")}\n`;
+};
+
+const makeMixedToneCsv = (rows: number) => {
+  const lines: string[] = [];
+  for (let i = 0; i < rows; i++) {
+    const t = i * 1e-5;
+    const phase = 2 * Math.PI * 1000 * t;
+    const value = Math.sin(phase) + 0.5 * Math.sin(10 * phase);
+    lines.push(`${t.toExponential(12)}, ${value.toExponential(7)}, 0.0000000E+00`);
+  }
+  return `${lines.join("\n")}\n`;
+};
+
+const encodeText = (text: string) => {
+  const data = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) data[i] = text.charCodeAt(i);
+  return data;
+};
+
+const makePreambleCsv = (rows: number) => {
+  const lines = ["Model,testScope", "TIME,CH1,CH2", "(ms),(mV),(V)"];
+  for (let i = 0; i < rows; i++) {
+    const tMs = i * 0.01;
+    const value = 1000 * Math.sin((2 * Math.PI * i) / 100);
+    lines.push(`${tMs.toFixed(4)},${value.toFixed(3)},2`);
+  }
+  return `${lines.join("\n")}\n`;
 };
 
 test("first launch asks for storage location and allows changing it", async () => {
@@ -1159,7 +1202,7 @@ test("offline FFT spectrum panel shows peaks, THD, window and channel switches",
     app.waitUntil(
       () => {
         const summary = app.texts().find((text) => text.includes("峰值")) ?? "";
-        return summary.includes("dBV") && summary.includes("THD") && !summary.includes("正在计算");
+        return summary.includes("Vpk") && summary.includes("THD") && !summary.includes("正在计算");
       },
       { timeout: 20_000 },
     );
@@ -1168,17 +1211,38 @@ test("offline FFT spectrum panel shows peaks, THD, window and channel switches",
   const frequency = Number(/峰值 ([\d.]+) kHz/.exec(summary)?.[1]);
   expect(frequency).toBeGreaterThan(9.9);
   expect(frequency).toBeLessThan(10.1);
-  const dbv = Number(/(-?[\d.]+) dBV/.exec(summary)?.[1]);
-  expect(dbv).toBeGreaterThan(-3.5);
-  expect(dbv).toBeLessThan(-2.5);
+  const ampMatch = /峰值 [\d.]+ kHz · ([\d.]+) (m|µ|k|)Vpk/.exec(summary);
+  const ampScale: Record<string, number> = { m: 1e-3, µ: 1e-6, k: 1e3, "": 1 };
+  const amplitude = Number(ampMatch?.[1] ?? NaN) * (ampScale[ampMatch?.[2] ?? ""] ?? NaN);
+  expect(amplitude).toBeGreaterThan(0.9);
+  expect(amplitude).toBeLessThan(1.1);
   expect(summary).toMatch(/THD [\d.]+%/);
+  const peaks = app.texts().find((text) => text.includes("候选峰")) ?? "";
+  expect(peaks).toContain("kHz");
+
+  expect(app.accessibility("id:spectrum-scale-db")?.selected).toBe(true);
+  await app.press("id:spectrum-scale-vpk");
+  expect(app.accessibility("id:spectrum-scale-vpk")?.selected).toBe(true);
+  await app.press("id:spectrum-scale-psd");
+  expect(app.accessibility("id:spectrum-scale-psd")?.selected).toBe(true);
+  await app.press("id:spectrum-scale-db");
+
+  await app.type("id:spectrum-band-lo", "9000");
+  await app.type("id:spectrum-band-hi", "11000");
+  await app.waitUntil(() => {
+    const band = app.texts().find((text) => text.includes("Vrms")) ?? "";
+    const match = /([\d.]+) (m|µ|k|)Vrms/.exec(band);
+    const scale: Record<string, number> = { m: 1e-3, µ: 1e-6, k: 1e3, "": 1 };
+    const value = Number(match?.[1] ?? NaN) * (scale[match?.[2] ?? ""] ?? NaN);
+    return value > 0.6 && value < 0.8;
+  }, { timeout: 10_000 });
 
   expect(app.accessibility("id:spectrum-window-1")?.selected).toBe(true);
   await app.press("id:spectrum-window-3");
   expect(app.accessibility("id:spectrum-window-3")?.selected).toBe(true);
   await waitReady();
   summary = app.texts().find((text) => text.includes("峰值")) ?? "";
-  expect(summary).toContain("dBV");
+  expect(summary).toContain("Vpk");
 
   expect(app.accessibility("id:spectrum-channel-0")?.selected).toBe(true);
   await app.press("id:spectrum-channel-2");
@@ -1520,4 +1584,125 @@ test("offline multiple math channels and reference waveform drive measurements",
   await app.press("id:math-ref-clear");
   await app.waitUntil(() => !app.shows("id:channel-label-9"), { timeout: 10_000 });
   expect(app.shows("id:channel-toggle-9")).toBe(false);
+});
+
+test("preamble metadata and units are imported from scope text exports", async () => {
+  const app = await openUploadedScope("scope-export.txt", makePreambleCsv(2048));
+  await app.press("id:stats-toggle");
+  await app.waitFor("id:auto-measure-panel", { timeout: 20_000 });
+  await app.waitUntil(
+    () =>
+      app.texts().some(
+        (text) => text.includes("Vpp 2.000") && text.includes("Vmax 1.000") && text.includes("Vmin -1.000"),
+      ) &&
+      app.texts().some((text) => text.includes("Vpp 0.000") && text.includes("Vmax 2.000") && text.includes("Vmin 2.000")),
+    { timeout: 20_000 },
+  );
+});
+
+test("compare and report panel shows channel differences and exports JSON and CSV", async () => {
+  const dir = `/tmp/nsh-wave-report-${Date.now()}-${uploadSeq++}`;
+  const app = await openUploadedScopeAt(dir, "tone-report.csv", makeTwoChannelCsv(2000));
+  await app.press("id:report-toggle");
+  await app.waitFor("id:report-panel", { timeout: 20_000 });
+  await app.waitUntil(() => app.shows("id:report-metric-Vpp") && !app.shows("id:report-loading"), {
+    timeout: 20_000,
+  });
+  expect(app.texts().some((text) => text === "B − A")).toBe(true);
+  expect(app.texts().some((text) => text.includes("1.8765 V"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("-0.87652 V (-46.7%)"))).toBe(true);
+
+  await app.press("id:report-export-json");
+  await app.waitUntil(
+    () => app.texts().some((text) => text.includes("已导出到") && text.includes("metrics.json")),
+    { timeout: 20_000 },
+  );
+  const jsonStatus = app.texts().find((text) => text.includes("metrics.json")) ?? "";
+  expect(jsonStatus).toContain(`${dir}/exports/`);
+
+  await app.press("id:report-export-csv");
+  await app.waitUntil(
+    () => app.texts().some((text) => text.includes("已导出到") && text.includes("metrics.csv")),
+    { timeout: 20_000 },
+  );
+});
+
+test("report panel switches channels from A/B selectors and swap button", async () => {
+  const app = await openUploadedScope("report-switch.csv", makeTwoChannelCsv(2000));
+  await app.press("id:report-toggle");
+  await app.waitFor("id:report-panel", { timeout: 20_000 });
+  await app.waitUntil(
+    () =>
+      app.texts().some((text) => text.includes("A · CH0")) &&
+      app.texts().some((text) => text.includes("-0.87652 V (-46.7%)")),
+    { timeout: 20_000 },
+  );
+  expect(app.shows("id:report-swap")).toBe(true);
+  expect(app.texts().some((text) => text.includes("A · CH0") && text.includes("B · CH1"))).toBe(true);
+  expect(app.accessibility("id:report-channel-a-0")?.selected).toBe(true);
+  expect(app.accessibility("id:report-channel-b-1")?.selected).toBe(true);
+
+  // Choosing B's channel for A swaps the pair instead of doing nothing.
+  await app.press("id:report-channel-a-1");
+  await app.waitUntil(
+    () =>
+      app.texts().some((text) => text.includes("A · CH1")) &&
+      app.texts().some((text) => text.includes("B · CH0")) &&
+      app.texts().some((text) => text.includes("+0.87652 V")),
+    { timeout: 20_000 },
+  );
+  expect(app.accessibility("id:report-channel-a-1")?.selected).toBe(true);
+  expect(app.accessibility("id:report-channel-b-0")?.selected).toBe(true);
+  expect(app.accessibility("id:report-channel-a-0")?.selected).toBe(false);
+
+  await app.press("id:report-swap");
+  await app.waitUntil(
+    () =>
+      app.texts().some((text) => text.includes("A · CH0")) &&
+      app.texts().some((text) => text.includes("-0.87652 V")),
+    { timeout: 20_000 },
+  );
+  expect(app.accessibility("id:report-channel-a-0")?.selected).toBe(true);
+  expect(app.accessibility("id:report-channel-b-1")?.selected).toBe(true);
+
+  // Selecting B directly updates the B column and difference.
+  await app.press("id:report-channel-b-2");
+  await app.waitUntil(
+    () =>
+      app.texts().some((text) => text.includes("B · CH2")) &&
+      app.texts().some((text) => text.includes("-1.8765 V (-100.0%)")),
+    { timeout: 20_000 },
+  );
+  expect(app.accessibility("id:report-channel-a-0")?.selected).toBe(true);
+  expect(app.accessibility("id:report-channel-b-2")?.selected).toBe(true);
+  expect(app.accessibility("id:report-channel-b-1")?.selected).toBe(false);
+});
+
+test("library batch export summarizes metrics for every library file", async () => {
+  const dir = `/tmp/nsh-wave-batch-${Date.now()}-${uploadSeq++}`;
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1080,
+    height: 800,
+    locale: "zh-CN",
+    storage: { [STORAGE_DIR_KEY]: dir, "app-language": "zh-CN" },
+  });
+  await app.waitFor("id:home-screen", { timeout: 20_000 });
+  app.onPick(() => [
+    { name: "batch-a.csv", type: "text/csv", data: encodeText(makeTwoChannelCsv(2000)) },
+    { name: "batch-b.csv", type: "text/csv", data: encodeText(makeMixedToneCsv(1024)) },
+  ]);
+  await app.press("id:upload-wave");
+  await app.waitUntil(
+    () => app.shows("id:wave-file-batch-a.csv") && app.shows("id:wave-file-batch-b.csv"),
+    { timeout: 30_000 },
+  );
+  expect(app.shows("id:batch-export")).toBe(true);
+  await app.press("id:batch-export");
+  await app.waitUntil(
+    () => app.texts().some((text) => text.includes("已批量导出 2 个文件")),
+    { timeout: 30_000 },
+  );
+  const notice = app.texts().find((text) => text.includes("已批量导出 2 个文件")) ?? "";
+  expect(notice).toContain(`${dir}/exports/`);
 });

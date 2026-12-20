@@ -377,7 +377,13 @@ const CHANNELS: usize = 7;
         let (start, end) = (0usize, rows);
         for window in 0..=4u8 {
             let result = super::spectrum::compute(&mut wave, 0, start, end, window).unwrap();
-            assert_eq!(result.len(), 4 + rows / 2 + 1, "window {window}");
+            let peak_count = result[4] as usize;
+            let bins_start = 7 + peak_count * 2;
+            assert_eq!(
+                result.len(),
+                bins_start + rows / 2 + 1,
+                "window {window}"
+            );
             assert!((result[0] - bin_hz).abs() < 1e-6, "bin_hz {}", result[0]);
             assert!(
                 (result[2] - tone).abs() < bin_hz * 0.5,
@@ -386,8 +392,8 @@ const CHANNELS: usize = 7;
                 tone
             );
             assert!(
-                (result[3] + 3.0103).abs() < 0.35,
-                "window {window} fundamental dBV {}",
+                (result[3] - 1.0).abs() < 0.15,
+                "window {window} fundamental Vpk {}",
                 result[3]
             );
             assert!(
@@ -395,11 +401,29 @@ const CHANNELS: usize = 7;
                 "window {window} THD {}",
                 result[1]
             );
+            assert!(peak_count >= 1 && peak_count <= 5);
+            let (first_hz, first_vpk) = (result[5], result[6]);
+            assert!((first_hz - tone).abs() < bin_hz * 0.5);
+            assert!((first_vpk - 1.0).abs() < 0.15);
+            assert_eq!(result[5 + peak_count * 2] as u8 & (1 | 2 | 4 | 8), 0);
+            let psd_factor = result[6 + peak_count * 2];
+            let peak_bin = (tone / bin_hz).round() as usize;
+            let psd = result[bins_start + peak_bin].powi(2) * psd_factor;
+            let enbw_scale = [0.5, 1.0 / 3.0, 0.36685, 0.24946, 0.13262][window as usize];
+            let expected_psd = enbw_scale / bin_hz;
+            assert!(
+                (psd - expected_psd).abs() / expected_psd < 0.2,
+                "window {window} PSD {} vs {}",
+                psd,
+                expected_psd
+            );
         }
         // DC is removed before windowing: offset channel has a tiny DC bin.
         let offset = super::spectrum::compute(&mut wave, 1, start, end, 1).unwrap();
-        assert!(offset[4] < -60.0, "DC bin dBV {}", offset[4]);
-        assert!((offset[3] + 3.0103).abs() < 0.35, "offset fundamental dBV {}", offset[3]);
+        let peak_count = offset[4] as usize;
+        let bins_start = 7 + peak_count * 2;
+        assert!(offset[bins_start] < 0.002, "DC bin Vpk {}", offset[bins_start]);
+        assert!((offset[3] - 1.0).abs() < 0.15, "offset fundamental Vpk {}", offset[3]);
         assert!(super::spectrum::compute(&mut wave, 0, 0, 1, 1).unwrap().is_empty());
         let _ = fs::remove_file(csv);
         let _ = fs::remove_file(wfm);
@@ -860,4 +884,260 @@ const CHANNELS: usize = 7;
         let _ = fs::remove_file(ref_wfm);
         let _ = fs::remove_file(ref2_csv);
         let _ = fs::remove_file(ref2_wfm);
+    }
+
+    fn convert_text(name: &str, bytes: &[u8]) -> Result<(PathBuf, PathBuf), String> {
+        let csv = temp_file(&format!("{name}.csv"));
+        let wfm = temp_file(&format!("{name}.wfm"));
+        fs::write(&csv, bytes).unwrap();
+        convert_csv_file(csv.to_string_lossy().as_ref(), wfm.to_string_lossy().as_ref())?;
+        Ok((csv, wfm))
+    }
+
+    #[test]
+    fn csv_import_preamble_units_and_double_header() {
+        let mut text = String::from("Model,test\nTIME,CH1,CH2\n(s),(mV),(V)\n");
+        for i in -10..30 {
+            text.push_str(&format!("{i},1000,2\n"));
+        }
+        let (csv, wfm) = convert_text("preamble", text.as_bytes()).unwrap();
+        let opened = open_wave(wfm.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(opened.header.rows, 40);
+        assert_eq!(opened.header.channels, 2);
+        assert!((opened.header.step - 1e6).abs() < 1e-6, "step {}", opened.header.step);
+        let mut wave = open_test_wave(&wfm);
+        assert!((wave.y(0.0, 0.0) - 1.0).abs() < 1e-6, "mV scaled");
+        assert!((wave.y(1.0, 0.0) - 2.0).abs() < 1e-6, "V channel");
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+    }
+
+    #[test]
+    fn csv_import_delimiters_and_utf16() {
+        let mut semicolon = String::from("time_ms;ch1_mV\n");
+        for i in 0..20 {
+            semicolon.push_str(&format!("{i};300\n"));
+        }
+        let (csv, wfm) = convert_text("semicolon", semicolon.as_bytes()).unwrap();
+        let opened = open_wave(wfm.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(opened.header.rows, 20);
+        assert!((opened.header.step - 1000.0).abs() < 1e-6);
+        let mut wave = open_test_wave(&wfm);
+        assert!((wave.y(0.0, 0.0) - 0.3).abs() < 1e-6);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+
+        let mut tab = String::from("time_us\tch1_V\n");
+        for i in 0..20 {
+            tab.push_str(&format!("{i}\t2\n"));
+        }
+        let (csv, wfm) = convert_text("tab", tab.as_bytes()).unwrap();
+        let opened = open_wave(wfm.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(opened.header.rows, 20);
+        assert!((opened.header.step - 1.0).abs() < 1e-6);
+        let mut wave = open_test_wave(&wfm);
+        assert!((wave.y(0.0, 0.0) - 2.0).abs() < 1e-6);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+
+        let mut spaces = String::new();
+        for i in 0..20 {
+            spaces.push_str(&format!("{}  {}\n", i as f64 * 0.001, 0.25));
+        }
+        let (csv, wfm) = convert_text("spaces", spaces.as_bytes()).unwrap();
+        let opened = open_wave(wfm.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(opened.header.rows, 20);
+        assert!((opened.header.step - 1000.0).abs() < 1e-6);
+        let mut wave = open_test_wave(&wfm);
+        assert!((wave.y(0.0, 0.0) - 0.25).abs() < 1e-6);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+
+        let mut text = String::from("time_s,ch1_mV\n");
+        for i in 0..20 {
+            text.push_str(&format!("{},{}\n", i as f64 * 0.001, 500));
+        }
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let (csv, wfm) = convert_text("utf16", &bytes).unwrap();
+        let opened = open_wave(wfm.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(opened.header.rows, 20);
+        assert_eq!(opened.header.channels, 1);
+        assert!((opened.header.step - 1000.0).abs() < 1e-6);
+        let mut wave = open_test_wave(&wfm);
+        assert!((wave.y(0.0, 0.0) - 0.5).abs() < 1e-6);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+    }
+
+    #[test]
+    fn csv_import_start_increment_and_side_columns() {
+        let mut increment = String::from("X,CH1,Start,Increment\nSecond,Volt,-1E-3,1E-5\n");
+        for i in 0..30 {
+            increment.push_str(&format!("{i},1,,\n"));
+        }
+        let (csv, wfm) = convert_text("increment", increment.as_bytes()).unwrap();
+        let opened = open_wave(wfm.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(opened.header.rows, 30);
+        assert_eq!(opened.header.channels, 1);
+        assert!((opened.header.step - 10.0).abs() < 1e-6, "step {}", opened.header.step);
+        let mut wave = open_test_wave(&wfm);
+        assert!((wave.y(0.0, 1.0) - 1.0).abs() < 1e-6);
+        assert!((wave.y(0.0, 0.0) - 1.0).abs() < 1e-6);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+
+        let info = [
+            "Record Length,30",
+            "Sample Interval,0.0001",
+            "Vertical Units,V",
+            "Horizontal Units,s",
+            "Scale,1",
+            "Offset,0",
+            "Atten,1",
+            "Trigger,0",
+        ];
+        let mut side = String::new();
+        for i in 0..30 {
+            let meta = if i < info.len() { info[i] } else { "," };
+            side.push_str(&format!("{meta},,{},3\n", i as f64 / 1e4));
+        }
+        let (csv, wfm) = convert_text("side", side.as_bytes()).unwrap();
+        let opened = open_wave(wfm.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(opened.header.rows, 30);
+        assert_eq!(opened.header.channels, 1);
+        assert!((opened.header.step - 100.0).abs() < 1e-6, "step {}", opened.header.step);
+        let mut wave = open_test_wave(&wfm);
+        assert!((wave.y(0.0, 25.0) - 3.0).abs() < 1e-6);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+    }
+
+    #[test]
+    fn csv_import_single_column_sample_interval_and_rejects_fft() {
+        let mut text = String::from("Sample Interval,0.0001\n");
+        for _ in 0..20 {
+            text.push_str("1\n");
+        }
+        let (csv, wfm) = convert_text("single", text.as_bytes()).unwrap();
+        let opened = open_wave(wfm.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(opened.header.rows, 20);
+        assert_eq!(opened.header.channels, 1);
+        assert!((opened.header.step - 100.0).abs() < 1e-6, "step {}", opened.header.step);
+        let mut wave = open_test_wave(&wfm);
+        assert!((wave.y(0.0, 0.0) - 1.0).abs() < 1e-6);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+
+        for (name, header) in [("freq", "frequency_Hz,ch1_V"), ("fft", "fft,ch1_V")] {
+            let mut bad = String::from(header);
+            bad.push('\n');
+            for i in 0..20 {
+                bad.push_str(&format!("{i},0\n"));
+            }
+            let csv = temp_file(&format!("reject-{name}.csv"));
+            let wfm = temp_file(&format!("reject-{name}.wfm"));
+            fs::write(&csv, bad).unwrap();
+            let result = convert_csv_file(csv.to_string_lossy().as_ref(), wfm.to_string_lossy().as_ref());
+            assert!(result.is_err(), "{name} should be rejected");
+            let _ = fs::remove_file(csv);
+            let _ = fs::remove_file(wfm);
+        }
+    }
+
+    #[test]
+    fn csv_cache_version_mismatch_rebuilds() {
+        let (csv, wfm) = convert_text("versioned", make_simple_csv().as_bytes()).unwrap();
+        let mut bytes = fs::read(&wfm).unwrap();
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+        fs::write(&wfm, &bytes).unwrap();
+        assert!(open_wave(wfm.to_string_lossy().as_ref()).is_err());
+        let meta = convert_csv_file(csv.to_string_lossy().as_ref(), wfm.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(meta[0] as usize, 20);
+        assert!(open_wave(wfm.to_string_lossy().as_ref()).is_ok());
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+    }
+
+    fn make_simple_csv() -> String {
+        let mut text = String::new();
+        for i in 0..20 {
+            text.push_str(&format!("{}, {}\n", i as f64 * 1e-3, (i as f64).sin()));
+        }
+        text
+    }
+
+    #[test]
+    fn spectrum_warnings_flag_dc_nyquist_and_clipping() {
+        let csv = temp_file("warnings.csv");
+        let wfm = temp_file("warnings.wfm");
+        let rows = 4096usize;
+        let bin_hz = 1_000_000.0 / rows as f64;
+        write_function_csv(&csv, rows, 1e-6, |i| {
+            let mut values = [0.0; CHANNELS];
+            let t = i as f64 * 1e-6;
+            values[0] = (std::f64::consts::TAU * bin_hz * t).sin();
+            values[1] = (std::f64::consts::TAU * bin_hz * 2000.0 * t).sin();
+            values[2] = if i % 2 == 0 { 1.0 } else { 0.0 };
+            values
+        });
+        convert_csv_file(csv.to_string_lossy().as_ref(), wfm.to_string_lossy().as_ref()).unwrap();
+        let mut wave = open_test_wave(&wfm);
+        let low = super::spectrum::compute(&mut wave, 0, 0, rows, 0).unwrap();
+        let low_peaks = low[4] as usize;
+        let low_warn = low[5 + low_peaks * 2] as u8;
+        assert_ne!(low_warn & super::spectrum::WARN_NEAR_DC, 0, "near DC mask {low_warn}");
+        let high = super::spectrum::compute(&mut wave, 1, 0, rows, 0).unwrap();
+        let high_peaks = high[4] as usize;
+        let high_warn = high[5 + high_peaks * 2] as u8;
+        assert_ne!(
+            high_warn & super::spectrum::WARN_NEAR_NYQUIST,
+            0,
+            "near Nyquist mask {high_warn}"
+        );
+        let clipped = super::spectrum::compute(&mut wave, 2, 0, rows, 0).unwrap();
+        let clip_peaks = clipped[4] as usize;
+        let clip_warn = clipped[5 + clip_peaks * 2] as u8;
+        assert_ne!(
+            clip_warn & super::spectrum::WARN_CLIPPED,
+            0,
+            "clipped mask {clip_warn}"
+        );
+        assert!(clip_peaks >= 1, "square wave candidates {clip_peaks}");
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+    }
+
+    #[test]
+    fn demo_fixture_matches_documented_values() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../example/demo.csv");
+        let wfm = temp_file("demo.wfm");
+        let meta = convert_csv_file(
+            source.to_string_lossy().as_ref(),
+            wfm.to_string_lossy().as_ref(),
+        )
+        .unwrap();
+        assert_eq!(meta[0] as usize, 2000);
+        assert_eq!(meta[1] as usize, 2);
+        assert!((meta[3] - 10.0).abs() < 1e-6, "step {}", meta[3]);
+        let mut wave = open_test_wave(&wfm);
+        let stats = wave.stats_sync(&[0.0, 1.0], 0.0, 1e9).unwrap();
+        let a = &stats[0..20];
+        let b = &stats[20..40];
+        assert!((a[2] - 1.688868).abs() < 1e-4, "ch0 vpp {}", a[2]);
+        assert!((a[3] - 0.5).abs() < 1e-4, "ch0 mean {}", a[3]);
+        assert!((a[4] - 0.811819).abs() < 1e-4, "ch0 rms {}", a[4]);
+        assert!((a[7] - 0.639570).abs() < 1e-4, "ch0 ac rms {}", a[7]);
+        assert!((a[5] - 1000.0).abs() < 1.0, "ch0 freq {}", a[5]);
+        assert!((a[6] - 50.008).abs() < 0.05, "ch0 duty {}", a[6]);
+        assert!((b[2] - 0.854982).abs() < 1e-4, "ch1 vpp {}", b[2]);
+        assert!((b[5] - 1000.0).abs() < 1.0, "ch1 freq {}", b[5]);
+        let spectrum = super::spectrum::compute(&mut wave, 0, 0, 2000, 1).unwrap();
+        assert!((spectrum[0] - 97.65625).abs() < 1e-6, "demo bin {}", spectrum[0]);
+        assert!((spectrum[2] - 1000.0).abs() < 100.0, "demo peak {}", spectrum[2]);
+        assert!((spectrum[3] - 0.867).abs() < 0.02, "demo peak vpk {}", spectrum[3]);
+        assert!((spectrum[1] - 9.86).abs() < 0.2, "demo thd {}", spectrum[1]);
+        let _ = fs::remove_file(wfm);
     }

@@ -101,11 +101,20 @@ fn sanitize_csv_name(raw: &str) -> Result<String, ApiError> {
         || name == "."
         || name == ".."
         || name.contains('\0')
-        || !name.to_lowercase().ends_with(".csv")
+        || !is_wave_text_name(&name)
     {
-        return Err(ApiError::bad_request("only .csv waveform files are allowed"));
+        return Err(ApiError::bad_request(
+            "only .csv, .tsv and .txt waveform files are allowed",
+        ));
     }
     Ok(name)
+}
+
+fn is_wave_text_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    [".csv", ".tsv", ".txt"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
 }
 
 fn sanitize_id(raw: &str) -> Result<String, ApiError> {
@@ -325,7 +334,7 @@ fn resolve_reference_path(state: &AppState, reference: &str) -> Option<PathBuf> 
         }
         return None;
     }
-    if !file_name.to_lowercase().ends_with(".csv") {
+    if !is_wave_text_name(file_name) {
         return None;
     }
     let path = wfm_path(state, file_name);

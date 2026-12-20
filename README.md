@@ -42,11 +42,13 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 - Disk-backed `.wfm` format with an M4 min/max pyramid and visible-window queries for large captures
 - Measurement cursor lines (X time / Y voltage) with Δt, ΔV and frequency readouts
 - Automatic visible-range measurements: Vpp, Vmax, Vmin, Mean, RMS, AC RMS, Frequency, Duty, Period, Rise/Fall time, Pulse widths, Top/Base/Vamp, Overshoot/Preshoot and edge counts
-- Offline FFT spectrum per visible channel: Rectangular, Hann, Hamming, Blackman-Harris and Flat-top windows, dBV plot, peak frequency/amplitude and THD
+- Offline FFT spectrum per visible channel: Rectangular, Hann, Hamming, Blackman-Harris and Flat-top windows, Vpk / dB re 1 Vpk / PSD scales, candidate peaks, band RMS, quality warnings, peak frequency/amplitude and THD
+- Compare & report panel: side-by-side channel metrics with B−A and relative change, lightweight JSON / CSV / PNG export
+- Batch export: full-capture metrics for every library file as JSON and CSV
 - Multiple virtual math channels M and M2 with A+B, A−B, A×B, A÷B, −A, |A|, A² and A−REF operations; math values work with waveform lanes, cursors, auto measurements, FFT, trigger search and histograms
 - Reference waveform overlay from library captures aligned by time, with reference range and channel metadata
 - Offline oscilloscope-style trigger search over the full capture: level, transition, pulse width, glitch, runt, dropout, window and slew-rate conditions, multi-channel AND/OR combinations, click-to-jump with a dashed trigger marker, plus per-channel amplitude histograms (visible or full capture)
-- Auto measurement, FFT spectrum, trigger search, histogram and math panels can be dragged, resized, and popped out into separate native windows
+- Auto measurement, FFT spectrum, compare & report, trigger search, histogram and math panels can be dragged, resized, and popped out into separate native windows
 - Right-click sketch annotations: text, time range, rectangle, ellipse, arrow and freehand pen with live preview, color palette, undo, editing, deletion and per-file persistence
 - Library management: rename, delete, upload time, tags and remarks persisted locally
 - English and Simplified Chinese UI via NSH's official `nsh/i18n` and `locales/`; English is the default and the last language choice is persisted
@@ -67,7 +69,7 @@ Get the latest packaged builds from [GitHub Releases](https://github.com/weiwang
 - **Windows**: `.zip` (plus a `-setup.exe` installer when built with Inno Setup)
 - **Linux**: `.tar.gz`
 
-**CSV format note**: the first column is time and every remaining column is a channel (up to 64 channels); the parser currently expects numeric CSV data. Some oscilloscope exports include metadata header lines (model, timebase, vertical scale, etc.) before the data, which are not skipped yet. If importing fails, please open a [CSV format issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) with the redacted first lines and your scope model.
+**CSV format note**: text captures (`.csv`, `.tsv`, `.txt`) use the first column as time and every remaining column as a channel (up to 64 channels). The importer detects comma/semicolon/tab/whitespace delimiters, UTF-8/UTF-16 BOM encoding, preamble metadata (`Model`, `Sample Interval`, `Horizontal/Vertical Units`, ...), units (`s/ms/µs/ns/ps`, `V/mV/µV/kV`), double header rows, `Start / Increment` counters and `Record Length` side-column layouts. See [docs/measurements.md](docs/measurements.md) for exact rules and the reproducible `example/demo.csv` fixture. Spreadsheet/binary formats (`.xlsx`, `.mat`, WFM/ISF) and manual column-mapping UI are not supported yet. If importing fails, please open a [CSV format issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) with the redacted first lines and your scope model.
 
 ## Web deployment (Docker)
 

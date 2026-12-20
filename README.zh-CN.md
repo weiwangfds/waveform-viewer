@@ -42,11 +42,13 @@
 - 磁盘存储的 `.wfm` 格式，包含 M4 min/max 金字塔和可见窗口查询，适合超大波形文件
 - 测量光标线（X 时间 / Y 电压），显示 Δt、ΔV 与频率读数
 - 可见区域自动测量：Vpp、Vmax、Vmin、Mean、RMS、AC RMS、Frequency、Duty、Period、上升/下降时间、正负脉冲宽度、Top/Base/Vamp、过冲/预冲与边沿计数
-- 按可见通道离线计算 FFT 频谱：支持矩形、Hann、Hamming、Blackman-Harris、Flat-top 窗，显示 dBV 曲线、峰值频率/幅度与 THD
+- 按可见通道离线计算 FFT 频谱：支持矩形、Hann、Hamming、Blackman-Harris、Flat-top 窗，可切换 Vpk / dB (1 Vpk) / PSD 刻度，显示候选峰、带内有效值、质量提示、峰值频率/幅度与 THD
+- 对比与报告面板：两通道时域指标并排对比，给出 B−A 与相对变化，支持导出 JSON / CSV / PNG
+- 批量导出：将波形库中所有文件的全记录指标汇总为 JSON 与 CSV
 - 多数学通道 M / M2：支持 A+B、A−B、A×B、A÷B、−A、|A|、A² 与 A−REF 运算，结果可用于波形分轨、游标、自动测量、FFT、事件触发和直方图
 - 参考波形叠加：可从波形库选择参考文件与通道，按时间轴对齐显示并参与差值运算
 - 离线示波器风格事件触发搜索（全波形扫描）：支持电平、跳变、脉宽、毛刺、欠幅、丢失、窗口和压摆率条件，多通道 AND/OR 组合，点击触发点跳转到对应位置并显示虚线标记，同时提供按通道幅度直方图（当前视窗或全局）
-- 自动测量、FFT 频谱、事件触发、直方图与数学通道面板支持拖动、调整大小，并可在独立窗口中查看
+- 自动测量、FFT 频谱、对比与报告、事件触发、直方图与数学通道面板支持拖动、调整大小，并可在独立窗口中查看
 - 右键草图标注：文字、时间区间、矩形、椭圆、箭头、自由画笔，支持实时预览、颜色选择、撤销、编辑、删除和按文件持久化
 - 文件库管理：重命名、删除、上传时间、标签与备注，本地持久化保存
 - 使用 NSH 官方 `nsh/i18n` 与 `locales/` 实现中英文界面；默认英文，并保留上次选择的语言
@@ -67,7 +69,7 @@
 - **Windows**：`.zip`（使用 Inno Setup 构建时附带 `-setup.exe` 安装包）
 - **Linux**：`.tar.gz`
 
-**CSV 格式说明**：第一列是时间，其余每列为一个通道（最多 64 通道），当前按纯数值 CSV 解析。部分示波器导出的 CSV 会在数据前附带元数据表头（品牌、时基、垂直档位等），目前尚未自动跳过；如导入异常，欢迎通过 [CSV 格式反馈 Issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) 提供脱敏后的文件前几行与示波器型号，我们会持续适配常见示波器格式。
+**CSV 格式说明**：文本波形（`.csv`、`.tsv`、`.txt`）第一列为时间，其余每列为通道（最多 64 通道）。导入器会自动识别逗号/分号/Tab/空白分隔符、UTF-8/UTF-16 BOM 编码、数据前元数据（`Model`、`Sample Interval`、`Horizontal/Vertical Units` 等）、单位（`s/ms/µs/ns/ps`、`V/mV/µV/kV`）、双行表头、`Start / Increment` 计数器和 `Record Length` 侧边列布局。详细规则与可复核样例见 [docs/measurements.md](docs/measurements.md) 与 `example/demo.csv`。暂不支持 `.xlsx`、`.mat`、WFM/ISF 二进制格式及交互式列映射界面；如导入异常，欢迎通过 [CSV 格式反馈 Issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) 提供脱敏后的文件前几行与示波器型号。
 
 ## Web 版本部署（Docker）
 
