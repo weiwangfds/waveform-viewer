@@ -1,0 +1,40 @@
+name: "CSV 格式兼容 / CSV format support"
+description: "示波器导出的 CSV 无法导入或显示异常 / Scope CSV fails to import or renders incorrectly"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这个模板用于适配不同品牌示波器导出的 CSV。**请先脱敏，不要上传涉密或敏感波形数据**；只需要文件开头几行和一行数据即可定位格式。
+  - type: input
+    id: scope
+    attributes:
+      label: "示波器品牌与型号 / Scope brand and model"
+      placeholder: "例如：Rigol DHO814 / Tektronix MSO44 / Siglent SDS1104X-E"
+    validations:
+      required: true
+  - type: textarea
+    id: head
+    attributes:
+      label: "CSV 文件前 10–15 行（请脱敏）/ First 10–15 lines (redacted)"
+      render: text
+      placeholder: |
+        Model,MSO5...
+        ...
+        Time,CH1,CH2
+        0.000000,1.234,...
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: "发生了什么 / What happened"
+      description: "报错信息、通道数识别错误、波形异常等"
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: "其他说明 / Anything else"
+      description: "导出设置（存储深度、通道数、分隔符、编码等）"
+    validations:
+      required: false

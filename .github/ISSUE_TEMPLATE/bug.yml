@@ -1,0 +1,52 @@
+name: "Bug 报告 / Bug report"
+description: "应用崩溃、显示异常或功能不符合预期 / Crash, rendering or behavior bugs"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量附上截图或录屏。**请勿上传涉密或未脱敏的波形数据。**
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: "问题描述 / What happened"
+      description: "发生了什么？预期是什么？"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "复现步骤 / Steps to reproduce"
+      placeholder: |
+        1. 打开 ...
+        2. 导入 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: "操作系统 / OS"
+      placeholder: "macOS 15.x / Windows 11 / Ubuntu 24.04 / Web (Docker)"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "应用版本 / App version"
+      placeholder: "v1.3.0"
+    validations:
+      required: true
+  - type: textarea
+    id: waveform
+    attributes:
+      label: "波形信息 / Waveform details"
+      description: "可选：文件大小、通道数、采样点数、示波器型号、导出方式等"
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: "截图、日志或其他信息 / Screenshots or logs"
+    validations:
+      required: false

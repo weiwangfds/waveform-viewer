@@ -4,6 +4,7 @@
 
 [![Build and Release](https://github.com/weiwangfds/waveform-viewer/actions/workflows/release.yml/badge.svg)](https://github.com/weiwangfds/waveform-viewer/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/weiwangfds/waveform-viewer)](https://github.com/weiwangfds/waveform-viewer/releases)
 
 An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX + Rust) for macOS, Windows and Linux. It ingests multi-channel CSV captures, converts them into a disk-backed `.wfm` file with an M4 min/max pyramid, and renders large waveforms smoothly in a native desktop UI.
 
@@ -16,10 +17,17 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 
 <img src="docs/screenshots/waveform.png" alt="Waveform Viewer showing seven channels" width="100%" />
 
+## Who is it for
+
+- **Hardware and test & measurement engineers**: inspect long multi-channel oscilloscope CSV captures with cursors, automatic measurements, FFT and trigger search, annotate issues and put them into debug reports.
+- **Embedded engineers**: analyze SPI / I2C / UART / GPIO timing offline and compare against reference captures.
+- **Electronics students and labs**: free and cross-platform — no MATLAB license or custom plotting scripts required.
+- **Open-source tool enthusiasts**: fully local and offline, MIT licensed, easy to build and contribute to.
+
 ## Highlights
 
 - **Large captures stay responsive**: CSVs are parsed and converted off the UI thread; the viewer queries only the visible time window instead of loading the whole capture.
-- **Smooth zoom and pan**: M4 min/max pyramid tiles, cached column queries and adaptive preview rendering keep interaction fluid even on captures with 136M+ samples.
+- **Smooth zoom and pan**: M4 min/max pyramid tiles, cached column queries and adaptive preview rendering keep interaction fluid on huge captures — tested with 4 billion samples (~80 GB CSV).
 - **Scope-style visuals**: channel count follows the CSV columns (first column is time, every remaining column is a channel, up to 64 channels) with a Tektronix-inspired trace palette, theme-aware contrast, crisp trace widths and draggable stacked lanes.
 - **Complete analysis workflow**: library management, cursor measurements, automatic measurements, and right-click sketch annotations persisted per waveform file.
 - **English by default, bilingual UI**: switch between English and Simplified Chinese at any time; the last selected language is remembered across launches.
@@ -58,6 +66,8 @@ Get the latest packaged builds from [GitHub Releases](https://github.com/weiwang
 - **macOS**: universal `.tar.gz` (Apple silicon + Intel)
 - **Windows**: `.zip` (plus a `-setup.exe` installer when built with Inno Setup)
 - **Linux**: `.tar.gz`
+
+**CSV format note**: the first column is time and every remaining column is a channel (up to 64 channels); the parser currently expects numeric CSV data. Some oscilloscope exports include metadata header lines (model, timebase, vertical scale, etc.) before the data, which are not skipped yet. If importing fails, please open a [CSV format issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) with the redacted first lines and your scope model.
 
 ## Web deployment (Docker)
 
@@ -148,6 +158,12 @@ Running that workflow manually with an **empty tag** builds and uploads the macO
 git tag v1.0.0
 git push origin v1.0.0
 ```
+
+## Feedback and contributing
+
+- Found a bug or have a feature idea? Open an [issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose).
+- If a scope CSV fails to import, please use the "CSV format" template and include the redacted first lines plus the scope brand/model.
+- PRs and stars are welcome.
 
 ## License
 

@@ -4,6 +4,7 @@
 
 [![Build and Release](https://github.com/weiwangfds/waveform-viewer/actions/workflows/release.yml/badge.svg)](https://github.com/weiwangfds/waveform-viewer/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![GitHub Release](https://img.shields.io/github/v/release/weiwangfds/waveform-viewer)](https://github.com/weiwangfds/waveform-viewer/releases)
 
 离线示波器波形查看器，基于 [NSH](https://nsh.dev)（TSX + Rust）构建，支持 macOS、Windows 和 Linux。可导入多通道 CSV 波形，并在后台转换为带 M4 min/max 金字塔的磁盘存储 `.wfm` 文件，在原生桌面界面中流畅浏览超大波形。
 
@@ -16,10 +17,17 @@
 
 <img src="docs/screenshots/waveform.png" alt="七通道示波器波形界面" width="100%" />
 
+## 适合谁
+
+- **硬件 / 测试测量工程师**：查看示波器导出的长存储多通道 CSV，做游标测量、自动测量、FFT 和触发搜索，标注问题后写进调试报告。
+- **嵌入式工程师**：离线分析 SPI / I2C / UART / GPIO 等时序波形，对比参考波形。
+- **电子专业学生与实验室**：免费、跨平台，不需要 MATLAB 授权或自己写绘图脚本。
+- **开源工具爱好者**：本地离线、MIT 开源，可自行构建或参与贡献。
+
 ## 核心亮点
 
 - **大文件依旧流畅**：CSV 在 UI 线程之外完成解析与转换；查看器只查询当前可见时间窗口，不把整个波形文件加载进内存。
-- **顺滑的缩放与拖动**：M4 min/max 金字塔分块、缓存列查询和手势期间的降采样预览渲染，让千万到亿级采样点的波形也能流畅交互（已用 1.36 亿采样点数据验证）。
+- **顺滑的缩放与拖动**：M4 min/max 金字塔分块、缓存列查询和手势期间的降采样预览渲染，让千万到亿级采样点的波形也能流畅交互（已用 40 亿采样点、约 80 GB 的 CSV 数据实测验证）。
 - **示波器视觉习惯**：通道数按 CSV 列数自动识别（首列为时间，其余每列为一个通道，最多 64 通道），采用泰克风格通道配色、主题感知对比度、清晰迹线宽度，并支持上下分轨布局与拖动调整。
 - **完整分析工作流**：文件库管理、光标测量、自动测量，以及右键快速绘制的草图标注（按文件持久化）。
 - **默认英文、支持中英切换**：可随时切换 English / 简体中文，并记住上次选择的语言。
@@ -58,6 +66,8 @@
 - **macOS**：通用 `.tar.gz`（Apple silicon + Intel）
 - **Windows**：`.zip`（使用 Inno Setup 构建时附带 `-setup.exe` 安装包）
 - **Linux**：`.tar.gz`
+
+**CSV 格式说明**：第一列是时间，其余每列为一个通道（最多 64 通道），当前按纯数值 CSV 解析。部分示波器导出的 CSV 会在数据前附带元数据表头（品牌、时基、垂直档位等），目前尚未自动跳过；如导入异常，欢迎通过 [CSV 格式反馈 Issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) 提供脱敏后的文件前几行与示波器型号，我们会持续适配常见示波器格式。
 
 ## Web 版本部署（Docker）
 
@@ -148,6 +158,12 @@ nsh.json                        应用元数据与依赖
 git tag v1.0.0
 git push origin v1.0.0
 ```
+
+## 反馈与贡献
+
+- 遇到 Bug 或有功能建议，欢迎通过 [Issues](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) 反馈；
+- 如果有无法导入的示波器 CSV，请使用「CSV 格式兼容」模板，附上脱敏后的文件前几行和示波器型号；
+- 欢迎提交 PR 或 Star 支持项目。
 
 ## 许可证
 
