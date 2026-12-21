@@ -568,6 +568,19 @@ export function WaveformViewer(props: {
             <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700", letterSpacing: -0.2 }}>
               {t("viewer.title")}
             </Text>
+            <Text
+              testID="viewer-file-name"
+              class="text-muted-foreground"
+              style={{
+                fontSize: 13,
+                fontWeight: "500",
+                marginLeft: 2,
+                maxWidth: 280,
+                overflow: "hidden",
+              }}
+            >
+              {(props.path.split(/[\\/]/).pop() ?? props.path).replace(/\.wfm$/i, "")}
+            </Text>
           </View>
 
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
