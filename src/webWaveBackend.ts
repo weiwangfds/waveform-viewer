@@ -7,6 +7,24 @@ import {
 } from "./waveEngine";
 import { totalChannelCount } from "./scopeData";
 
+/** Browser XHR, used for chunk uploads: fetch() reports no upload progress.
+ * Structurally declared because the app compiles without the DOM lib; the
+ * web build runs inside a browser, which provides the global. */
+declare const XMLHttpRequest: {
+  new (): {
+    open(method: string, url: string): void;
+    send(body: Blob): void;
+    status: number;
+    responseText: string;
+    upload: {
+      onprogress: ((event: { lengthComputable: boolean; loaded: number }) => void) | null;
+    };
+    onload: (() => void) | null;
+    onerror: (() => void) | null;
+    onabort: (() => void) | null;
+  };
+};
+
 export type MathSlotConfig = {
   enabled: boolean;
   op: number;
@@ -691,6 +709,100 @@ export async function uploadWebFile(apiBase: string, file: File, name: string): 
     const text = await response.text().catch(() => "");
     throw new Error(errorFromBody(text, response.status));
   }
+}
+
+function putWebChunk(url: string, blob: Blob, onSent: (sent: number) => void): Promise<void> {
+  // The web target runs in a browser, whose XHR gives us upload progress
+  // events fetch() does not offer; declared structurally (no DOM lib here).
+  const xhr = new XMLHttpRequest();
+  return new Promise((resolve, reject) => {
+    xhr.open("PUT", url);
+    xhr.upload.onprogress = (event: { lengthComputable: boolean; loaded: number }) => {
+      if (event.lengthComputable) onSent(event.loaded);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new Error(errorFromBody(xhr.responseText, xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error("network error during chunk upload"));
+    xhr.onabort = () => reject(new Error("chunk upload aborted"));
+    xhr.send(blob);
+  });
+}
+
+/** Uploads a browser File through the chunked/resumable API, reporting smooth
+ * byte progress (in-flight chunk bytes included) so callers can show percent
+ * and speed while the upload runs. Chunks go up in parallel with retries; an
+ * interrupted upload resumes from the server's chunk list. */
+export async function uploadWebFileChunked(
+  apiBase: string,
+  file: File,
+  name: string,
+  onProgress: (uploadedBytes: number, totalBytes: number) => void,
+): Promise<void> {
+  const base = apiBase.replace(/\/+$/, "");
+  const session = await initWebUpload(apiBase, name, file.size, file.lastModified ?? 0);
+  const chunkSize = session.chunkSize > 0 ? session.chunkSize : 8 * 1024 * 1024;
+  const totalChunks = session.totalChunks;
+  const uploaded = new Set<number>(
+    session.uploaded.filter((index) => Number.isInteger(index) && index >= 0 && index < totalChunks),
+  );
+  const chunkLength = (index: number) => Math.max(0, Math.min(chunkSize, file.size - index * chunkSize));
+  let uploadedBytes = 0;
+  for (const index of uploaded) uploadedBytes += chunkLength(index);
+  const inflight = new Map<number, number>();
+  const publish = () =>
+    onProgress(
+      Math.min(
+        uploadedBytes + [...inflight.values()].reduce((sum, sent) => sum + sent, 0),
+        file.size,
+      ),
+      file.size,
+    );
+  publish();
+  const queue: number[] = [];
+  for (let index = 0; index < totalChunks; index += 1) {
+    if (!uploaded.has(index)) queue.push(index);
+  }
+  let failure: unknown = null;
+  const worker = async () => {
+    while (!failure && queue.length > 0) {
+      const index = queue.shift();
+      if (index === undefined) break;
+      const start = index * chunkSize;
+      const end = start + chunkLength(index);
+      const blob = file.slice(start, end);
+      let attempt = 0;
+      for (;;) {
+        try {
+          await putWebChunk(
+            `${base}/uploads/${encodeURIComponent(session.uploadId)}/chunks/${index}`,
+            blob,
+            (sent) => inflight.set(index, sent),
+          );
+          inflight.delete(index);
+          if (!uploaded.has(index)) {
+            uploaded.add(index);
+            uploadedBytes += chunkLength(index);
+          }
+          publish();
+          break;
+        } catch (error) {
+          inflight.delete(index);
+          attempt += 1;
+          if (attempt >= 4) {
+            failure = error;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+        }
+      }
+    }
+  };
+  const workerCount = Math.min(4, queue.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (failure) throw failure;
+  await completeWebUpload(apiBase, session.uploadId);
 }
 
 export async function fetchWebProgress(

@@ -163,8 +163,11 @@ library.waiting:
   en: "Waiting to build…"
   zh-CN: "等待解析构建…"
 library.building:
-  en: "Building %{percent}% · Available when complete"
-  zh-CN: "正在解析构建 %{percent}% · 完成后可打开"
+  en: "Parsing & building pyramid %{percent}% · Available when complete"
+  zh-CN: "正在解析与金字塔分层 %{percent}% · 完成后可打开"
+library.uploadingSpeed:
+  en: "Uploading %{percent}% · %{speed}"
+  zh-CN: "正在上传 %{percent}% · %{speed}"
 library.uploading:
   en: "Uploading %{percent}% · Resumable, then parsing"
   zh-CN: "正在上传 %{percent}% · 支持断点续传，上传后解析"

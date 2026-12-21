@@ -38,6 +38,8 @@ export interface BuildTask {
   status: "queued" | "uploading" | "converting" | "error";
   progress: number;
   error: string | null;
+  /** Upload throughput in bytes per second; only set while uploading. */
+  speed?: number;
 }
 
 function formatSize(bytes: number): string {
@@ -57,6 +59,15 @@ function formatTime(ms: number): string {
     minute: "2-digit",
     hourCycle: "h23",
   }).format(new Date(ms));
+}
+
+export function formatSpeed(bytesPerSecond: number): string {
+  if (!(bytesPerSecond > 0)) return "";
+  const mb = bytesPerSecond / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB/s`;
+  const kb = bytesPerSecond / 1024;
+  if (kb >= 1) return `${kb.toFixed(0)} KB/s`;
+  return `${Math.round(bytesPerSecond)} B/s`;
 }
 
 
@@ -574,7 +585,12 @@ export function WaveLibrary(props: WaveLibraryProps) {
                         : task.status === "queued"
                           ? t("library.waiting")
                           : task.status === "uploading"
-                            ? t("library.uploading", { percent })
+                            ? task.speed !== undefined && task.speed > 0
+                              ? t("library.uploadingSpeed", {
+                                  percent,
+                                  speed: formatSpeed(task.speed),
+                                })
+                              : t("library.uploading", { percent })
                             : t("library.building", { percent });
                     return (
                       <View

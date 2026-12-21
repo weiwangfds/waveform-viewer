@@ -18,7 +18,7 @@ import {
   initWebUpload,
   installWebWaveBackend,
   renameWebFile,
-  uploadWebFile,
+  uploadWebFileChunked,
 } from "./src/webWaveBackend";
 
 const API_BASE = "/api";
@@ -27,6 +27,30 @@ const FILE_META_KEY = "waveform-file-meta";
 installWebWaveBackend({ apiBase: API_BASE });
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Smoothed upload throughput tracker: feed it byte totals, read back an
+ * exponentially averaged bytes-per-second estimate (0 until the first window). */
+const createSpeedTracker = () => {
+  let lastBytes = 0;
+  let lastTime = 0;
+  let speed = 0;
+  return (bytes: number): number => {
+    const now = Date.now();
+    if (lastTime === 0) {
+      lastBytes = bytes;
+      lastTime = now;
+      return speed;
+    }
+    const seconds = (now - lastTime) / 1000;
+    if (seconds < 0.25) return speed;
+    const instant = Math.max(0, (bytes - lastBytes) / seconds);
+    speed = speed > 0 ? speed * 0.7 + instant * 0.3 : instant;
+    lastBytes = bytes;
+    lastTime = now;
+    return speed;
+  };
+};
+
 type WebPickedFile = {
   id: string;
   name: string;
@@ -170,10 +194,12 @@ function AppWeb() {
         Math.max(0, Math.min(chunkSize, size - index * chunkSize));
       let uploadedBytes = 0;
       for (const index of uploaded) uploadedBytes += chunkLength(index);
+      const trackSpeed = createSpeedTracker();
       const publishProgress = () =>
         patchBuild(name, {
           status: "uploading",
           progress: size > 0 ? Math.min(1, uploadedBytes / size) : 0,
+          speed: trackSpeed(uploadedBytes),
           error: null,
         });
       publishProgress();
@@ -221,7 +247,7 @@ function AppWeb() {
       const workerCount = Math.min(4, queue.length);
       await Promise.all(Array.from({ length: workerCount }, () => worker()));
       if (failure) throw failure;
-      patchBuild(name, { status: "converting", progress: 0, error: null });
+      patchBuild(name, { status: "converting", progress: 0, speed: undefined, error: null });
       await completeWebUpload(API_BASE, session.uploadId);
       return await finishBuild(name);
     };
@@ -243,6 +269,9 @@ function AppWeb() {
     }));
     const errors: string[] = [];
     let saved = 0;
+    // Enter every picked file into the queue list right away; the upload
+    // loop then works through them one by one with live progress.
+    const queue: { fileId: string; name: string; size: number; lastModified: number }[] = [];
     for (const item of picked) {
       const name = item.name.split(/[\\/]/).pop() ?? item.name;
       if (config.maxUploadBytes > 0 && item.size > config.maxUploadBytes) {
@@ -258,20 +287,27 @@ function AppWeb() {
         destPath: name,
         size: item.size,
         uploadedAt: Date.now(),
-        status: "uploading",
+        status: "queued",
         progress: 0,
         error: null,
       };
       builds.update((list) => [...list.filter((build) => build.id !== name), task]);
-      pendingHostUploads.set(name, { fileId: item.id, size: item.size, lastModified });
-      const result = await runHostUpload(name, item.id, item.size, lastModified);
+      queue.push({ fileId: item.id, name, size: item.size, lastModified });
+    }
+    for (const job of queue) {
+      pendingHostUploads.set(job.name, {
+        fileId: job.fileId,
+        size: job.size,
+        lastModified: job.lastModified,
+      });
+      const result = await runHostUpload(job.name, job.fileId, job.size, job.lastModified);
       if (result.ok) {
         saved += 1;
-        pendingHostUploads.delete(name);
-        void host.call("waveform.releaseFile", { fileId: item.id }, { timeout: 1000 }).catch(() => {});
+        pendingHostUploads.delete(job.name);
+        void host.call("waveform.releaseFile", { fileId: job.fileId }, { timeout: 1000 }).catch(() => {});
       } else {
         errors.push(
-          t("app.parse.error", { name, error: result.error ?? t("app.error.parseFailed") }),
+          t("app.parse.error", { name: job.name, error: result.error ?? t("app.error.parseFailed") }),
         );
       }
     }
@@ -295,6 +331,9 @@ function AppWeb() {
     const errors: string[] = [];
     let saved = 0;
     const uploadedAt = Date.now();
+    // Enter every picked file into the queue list at once, then upload two at
+    // a time with live percent/speed; conversion progress follows in place.
+    const queue: { name: string; item: (typeof picked)[number] }[] = [];
     for (const item of picked) {
       const name = item.name.split(/[\\/]/).pop() ?? item.name;
       if (item.status !== "read" || !item.file) {
@@ -313,9 +352,20 @@ function AppWeb() {
         error: null,
       };
       builds.update((list) => [...list.filter((build) => build.id !== name), task]);
+      queue.push({ name, item });
+    }
+    const runJob = async (job: { name: string; item: (typeof picked)[number] }) => {
+      const name = job.name;
+      const trackSpeed = createSpeedTracker();
       try {
-        await uploadWebFile(API_BASE, item.file, name);
-        patchBuild(name, { status: "converting", progress: 0, error: null });
+        patchBuild(name, { status: "uploading", progress: 0, error: null });
+        await uploadWebFileChunked(API_BASE, job.item.file!, name, (bytes, total) => {
+          patchBuild(name, {
+            progress: total > 0 ? Math.min(1, bytes / total) : 0,
+            speed: trackSpeed(bytes),
+          });
+        });
+        patchBuild(name, { status: "converting", progress: 0, speed: undefined, error: null });
         const ok = await finishBuild(name);
         if (ok) saved += 1;
         else {
@@ -332,7 +382,15 @@ function AppWeb() {
         patchBuild(name, { status: "error", error: message });
         errors.push(t("app.parse.error", { name, error: message }));
       }
-    }
+    };
+    const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+      while (queue.length > 0) {
+        const job = queue.shift();
+        if (!job) break;
+        await runJob(job);
+      }
+    });
+    await Promise.all(workers);
     await loadFiles(true);
     if (errors.length) {
       notice.set({
