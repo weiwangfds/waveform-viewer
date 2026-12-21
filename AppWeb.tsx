@@ -2,6 +2,7 @@ import { effect, host, mount, Picker, signal, Storage, View } from "nsh";
 import { Head } from "nsh/web";
 import { t } from "nsh/i18n";
 import { WaveLibrary, type BuildTask, type Notice, type WaveFileMeta, type WaveformFile } from "./src/Library";
+import { SopPage } from "./src/SopPage";
 import { WaveformViewer } from "./src/WaveformViewer";
 import { loadAppearance } from "./src/appearance";
 import { loadLanguage } from "./src/i18n";
@@ -47,7 +48,7 @@ async function delay(ms: number): Promise<void> {
 function AppWeb() {
   loadAppearance();
   loadLanguage();
-  const screen = signal<"home" | "viewer">("home");
+  const screen = signal<"home" | "viewer" | "sop">("home");
   const selectedName = signal<string | null>(null);
   const files = signal<WaveformFile[]>([]);
   const filesLoading = signal(false);
@@ -525,6 +526,9 @@ function AppWeb() {
       <If
         when={screen() === "viewer" && selectedName() !== null}
         else={
+          <If
+            when={screen() === "sop"}
+            else={
           <WaveLibrary
             hideStorage
             storageDir="server"
@@ -549,7 +553,12 @@ function AppWeb() {
             onSaveMeta={saveFileMeta}
             onRetryBuild={(task) => void retryBuild(task)}
             onDismissBuild={(task) => dismissBuild(task)}
+            onOpenSop={() => screen.set("sop")}
           />
+            }
+          >
+            <SopPage onBack={() => screen.set("home")} />
+          </If>
         }
       >
         <WaveformViewer

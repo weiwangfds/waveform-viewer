@@ -14,6 +14,7 @@ import { installNativeWaveBackend } from "./src/nativeWaveBackend";
 import { annotationStorageKey } from "./src/scope/annotations";
 import { buildBatchReport } from "./src/batchReport";
 import { loadLanguage } from "./src/i18n";
+import { SopPage } from "./src/SopPage";
 
 installNativeWaveBackend();
 
@@ -48,7 +49,7 @@ function App() {
   loadLanguage();
   const storageLoaded = signal(false);
   const storageDir = signal<string | null>(null);
-  const screen = signal<"home" | "viewer" | "settings">("home");
+  const screen = signal<"home" | "viewer" | "settings" | "sop">("home");
   const selectedPath = signal<string | null>(null);
   const files = signal<WaveformFile[]>([]);
   const filesLoading = signal(false);
@@ -584,8 +585,11 @@ function App() {
                 when={screen() === "settings"}
                 else={
                   <If
-                    when={screen() === "viewer" && selectedPath() !== null}
+                    when={screen() === "sop"}
                     else={
+                      <If
+                        when={screen() === "viewer" && selectedPath() !== null}
+                        else={
                       <WaveLibrary
                         storageDir={storageDir() ?? ""}
                         files={files()
@@ -615,6 +619,7 @@ function App() {
                         onSaveMeta={saveFileMeta}
                         onRetryBuild={(task) => void retryBuild(task)}
                         onDismissBuild={(task) => removeBuild(task.id)}
+                        onOpenSop={() => screen.set("sop")}
                       />
                     }
                   >
@@ -629,6 +634,10 @@ function App() {
                   </If>
                 }
               >
+                <SopPage onBack={() => screen.set("home")} />
+              </If>
+            }
+          >
                 <StorageSetup
                   editing
                   value={storageDraft()}

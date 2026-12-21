@@ -80,6 +80,7 @@ export interface WaveLibraryProps {
   onSaveMeta: (file: WaveformFile, next: WaveFileMeta) => void;
   onRetryBuild: (task: BuildTask) => void;
   onDismissBuild: (task: BuildTask) => void;
+  onOpenSop?: () => void;
 }
 
 const parseTags = (raw: string): string[] => {
@@ -167,6 +168,30 @@ export function WaveLibrary(props: WaveLibraryProps) {
             </View>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <If when={props.onOpenSop !== undefined}>
+              <View
+                role="button"
+                testID="open-sop"
+                accessibilityLabel={t("sop.openLabel")}
+                tooltip={<Hint label={t("sop.openLabel")} />}
+                onPress={props.onOpenSop}
+                class="border border-border bg-muted/60"
+                style={{
+                  paddingLeft: 10,
+                  paddingRight: 10,
+                  paddingTop: 6,
+                  paddingBottom: 6,
+                  borderRadius: 10,
+                  cursor: "pointer",
+                }}
+                hoverStyle={{ backgroundColor: "rgba(127,127,127,0.1)" }}
+                activeStyle={{ opacity: 0.75, transform: "scale(0.97)" }}
+              >
+                <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "700" }}>
+                  {t("sop.openLabel")}
+                </Text>
+              </View>
+            </If>
             <Link
               href={REPO_URL}
               accessibilityLabel={t("library.githubLabel")}

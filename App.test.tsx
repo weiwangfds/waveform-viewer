@@ -1807,3 +1807,13 @@ test("library batch export summarizes metrics for every library file", async () 
   const notice = app.texts().find((text) => text.includes("已批量导出 2 个文件")) ?? "";
   expect(notice).toContain(`${dir}/exports/`);
 });
+
+test("sop guide opens from the library and returns", async () => {
+  const app = await openScope();
+  await app.press("id:back-home");
+  await app.waitFor("id:home-screen", { timeout: 20_000 });
+  await app.press("id:open-sop");
+  await app.waitFor("id:sop-screen", { timeout: 20_000 });
+  await app.press("id:sop-back");
+  await app.waitFor("id:home-screen", { timeout: 20_000 });
+});

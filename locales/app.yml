@@ -951,3 +951,186 @@ app.batch.doneWeb:
 app.batch.doneFailedWeb:
   en: "Built batch report for %{count} file(s), %{failed} failed; downloads started."
   zh-CN: "已生成 %{count} 个文件的批量报表，%{failed} 个失败；已开始下载。"
+sop.openLabel:
+  en: "Guide"
+  zh-CN: "使用手册"
+sop.title:
+  en: "User guide (SOP)"
+  zh-CN: "使用手册（SOP）"
+sop.back:
+  en: "Back to library"
+  zh-CN: "返回文件库"
+sop.intro:
+  en: "Step-by-step guide to every Waveform Viewer feature. The numbered markers on each screenshot match the numbered notes below it."
+  zh-CN: "Waveform Viewer 全功能分步操作手册。截图上的数字圆点与图下方的编号说明一一对应。"
+sop.sec.prepare.title:
+  en: "1 · First steps: choose where waveforms are stored"
+  zh-CN: "1 · 开始使用：选择波形存储目录"
+sop.sec.prepare.p1:
+  en: "On first launch the app asks for a storage directory: imported source files are kept there, and the converted .wfm caches live in a .waveforms sub-folder next to them. Change it anytime from the library's storage card."
+  zh-CN: "首次启动会要求选择存储目录：导入的原始文件都保存在这里，转换出的 .wfm 缓存放在其下的 .waveforms 子目录。之后可随时在文件库的「存储位置」卡片里修改。"
+sop.sec.prepare.p2:
+  en: "Upload supports CSV/TSV/TXT text waveforms and mainstream oscilloscope binary exports (Tektronix ISF/WFM, Keysight BIN, LeCroy TRC, Rigol, Siglent, Rohde & Schwarz, Yokogawa). The format is detected from file content, not the extension."
+  zh-CN: "上传支持 CSV/TSV/TXT 文本波形与主流示波器二进制导出（泰克 ISF/WFM、是德 BIN、力科 TRC、Rigol、Siglent、罗德与施瓦茨、横河），格式按文件内容自动识别，改了扩展名也能导入。"
+sop.sec.prepare.p3:
+  en: "Conversion runs in the background: each file streams into a disk-backed .wfm with an M4 min/max pyramid, showing progress, retry on failure, then appears in the library."
+  zh-CN: "转换在后台进行：文件流式写入带 M4 min/max 金字塔的磁盘 .wfm，显示进度、失败可重试，完成后出现在文件列表里。"
+sop.sec.library.title:
+  en: "2 · Waveform library"
+  zh-CN: "2 · 波形文件库"
+sop.sec.library.p1:
+  en: "The library is the home screen: manage storage, upload new captures and organize existing files."
+  zh-CN: "文件库是主界面：管理存储位置、上传新波形、整理已有文件。"
+sop.lib.m1:
+  en: "Storage location — shows the current directory; \"Change\" moves where source files and caches are kept."
+  zh-CN: "存储位置 — 显示当前目录，「修改位置」可更换；原始文件与缓存都存这里。"
+sop.lib.m2:
+  en: "Upload waveforms — picks one or many files; Rust converts them in the background with per-file progress."
+  zh-CN: "上传波形 — 可多选；Rust 后台流式转换，逐文件显示进度。"
+sop.lib.m3:
+  en: "Batch export — builds a metrics summary (JSON + CSV) for every file in the library."
+  zh-CN: "批量导出 — 一键对库内全部波形生成指标汇总报告（JSON + CSV）。"
+sop.lib.m4:
+  en: "File list — sorted by import time with size and date; press the name or \"Open\" to view."
+  zh-CN: "波形文件列表 — 按导入时间排序，显示大小与时间；点击名称或「打开」进入查看器。"
+sop.lib.m5:
+  en: "Row actions — open, rename, edit tags/remark, delete."
+  zh-CN: "行内操作 — 打开、重命名、编辑标签/备注、删除。"
+sop.lib.m6:
+  en: "Refresh — rescans the storage directory."
+  zh-CN: "刷新 — 重新扫描存储目录。"
+sop.sec.viewer.title:
+  en: "3 · Viewing waveforms"
+  zh-CN: "3 · 查看波形"
+sop.viewer.m1:
+  en: "Back to the library."
+  zh-CN: "返回文件库。"
+sop.viewer.m2:
+  en: "Toolbar — toggles for automatic measurements, FFT spectrum, histogram, trigger search, math channels, compare & report, smoothing and reset view."
+  zh-CN: "工具栏 — 自动测量、FFT 频谱、幅度直方图、事件触发、数学通道、对比报告、平滑显示与重置视图的开关都在这里。"
+sop.viewer.m3:
+  en: "Channel bar — press a chip to show/hide that channel; labels can be renamed via the library or right-click menu."
+  zh-CN: "通道条 — 点击色块显隐对应通道；通道可在右键菜单里重命名、合并。"
+sop.viewer.m4:
+  en: "Stacked lanes — one lane per channel with a live voltage readout; drag to reorder, drag lane borders to resize, or switch to merged overlay."
+  zh-CN: "分轨布局 — 每通道一轨，左侧标签实时显示电压读数；可拖动排序、拖动分隔条调整高度，也可切换叠加模式。"
+sop.viewer.m5:
+  en: "Time axis — wheel zooms centred on the pointer (down to nanosecond detail), drag pans; the toolbar's box-zoom button magnifies a drawn rectangle."
+  zh-CN: "时间轴 — 滚轮以指针为中心缩放（最深到纳秒级细节）、拖动平移；工具栏的框选按钮可框住一段放大。"
+sop.sec.measure.title:
+  en: "4 · Cursors & automatic measurements"
+  zh-CN: "4 · 光标与自动测量"
+sop.measure.m1:
+  en: "Automatic measurements — toolbar toggle; the panel stats every visible channel."
+  zh-CN: "自动测量 — 工具栏开关；面板对当前视图逐通道统计。"
+sop.measure.m2:
+  en: "Statistics range — follows zoom/pan in real time (here 0–10 µs); pop out to float the panel."
+  zh-CN: "统计范围 — 随缩放/平移实时更新（这里为 0–10 µs）；可弹出为悬浮面板。"
+sop.measure.m3:
+  en: "Metrics — Vpp, Vmax/Vmin, frequency, RMS/AC RMS, duty, period, rise/fall, pulse widths, Top/Base/Vamp, overshoot and edge counts."
+  zh-CN: "指标 — Vpp、Vmax/Vmin、频率、RMS/AC RMS、占空比、周期、上升/下降、脉宽、Top/Base/Vamp、过冲、边沿数等。"
+sop.sec.measure.p1:
+  en: "Right-click the plot to add X/Y cursor lines for Δ measurements; cursors, annotations and measurements are anchored to data coordinates, so they stay put while zooming and panning."
+  zh-CN: "右键绘图区可添加 X/Y 光标线做 Δ 测量；光标、标注与测量都锚定数据坐标，缩放平移后不会偏移。"
+sop.sec.spectrum.title:
+  en: "5 · FFT / PSD spectrum"
+  zh-CN: "5 · FFT / PSD 频谱分析"
+sop.spectrum.m1:
+  en: "Channel — the spectrum is computed for the selected channel."
+  zh-CN: "通道选择 — 对选中通道做频谱。"
+sop.spectrum.m2:
+  en: "Window — Rect / Hann / Hamming / Blackman-Harris / Flat Top."
+  zh-CN: "窗函数 — Rect / Hann / Hamming / Blackman-Harris / Flat Top。"
+sop.spectrum.m3:
+  en: "Scale — Vpk, dB(1 Vpk) or PSD power spectral density."
+  zh-CN: "刻度 — Vpk、dB(1 Vpk)、PSD 功率谱密度。"
+sop.spectrum.m4:
+  en: "Peak readout — dominant frequency and amplitude plus THD (total harmonic distortion)."
+  zh-CN: "峰值读数 — 主峰频率与幅值、THD 总谐波失真。"
+sop.spectrum.m5:
+  en: "Band RMS — enter lower/upper limits in Hz to measure in-band RMS; peak candidates are marked."
+  zh-CN: "频带有效值 — 输入上限/下限 Hz 计算带内 RMS；谱峰候选自动标出。"
+sop.spectrum.m6:
+  en: "Spectrum plot — hover to read amplitude at a frequency."
+  zh-CN: "频谱曲线 — 悬停可读取频点幅值。"
+sop.sec.trigger.title:
+  en: "6 · Trigger event search"
+  zh-CN: "6 · 事件触发搜索"
+sop.trigger.m1:
+  en: "Logic — conditions combine as ALL (AND) or ANY (OR)."
+  zh-CN: "逻辑 — 多条件间「全部（AND）」或「任一（OR）」。"
+sop.trigger.m2:
+  en: "Add condition — chain as many conditions as needed."
+  zh-CN: "添加条件 — 可加多条。"
+sop.trigger.m3:
+  en: "Condition — pick a channel and a type: level, edge, pulse width, glitch, runt, dropout, window or slew rate, then set the comparator and threshold."
+  zh-CN: "条件 — 选通道与类型：电平、跳变、脉宽、毛刺、欠幅、丢失、窗口、压摆率，再设比较符和阈值。"
+sop.trigger.m4:
+  en: "Event list — thousands of hits are listed with timestamps; press one to jump the view to that moment."
+  zh-CN: "事件列表 — 命中数以千计也会全部列出，点击任一事件跳转到该时刻。"
+sop.sec.histogram.title:
+  en: "7 · Amplitude histogram"
+  zh-CN: "7 · 幅度直方图"
+sop.histogram.m1:
+  en: "Scope — \"Visible\" stats the current window, \"Global\" the whole file."
+  zh-CN: "范围 — 「当前视图」只统计可见窗口，「全局」统计整个文件。"
+sop.histogram.m2:
+  en: "Channel — pick which channel to histogram."
+  zh-CN: "通道选择 — 选择统计的通道。"
+sop.histogram.m3:
+  en: "Distribution — see which voltage levels the signal occupies (e.g. a square wave's high/low clusters)."
+  zh-CN: "幅度分布 — 直观看出信号占据的电平（如方波的高低电平聚集）。"
+sop.sec.math.title:
+  en: "8 · Math channels & reference waveforms"
+  zh-CN: "8 · 数学通道与参考波形"
+sop.math.m1:
+  en: "Slots — two math channels, M and M2."
+  zh-CN: "槽位 — M 与 M2 两个数学通道。"
+sop.math.m2:
+  en: "Operations — A+B, A−B, A×B, A÷B, −A, |A|, A² and A−REF."
+  zh-CN: "运算 — A+B、A−B、A×B、A÷B、−A、|A|、A²、A−REF。"
+sop.math.m3:
+  en: "A/B sources — choose the operand channels."
+  zh-CN: "A/B 来源 — 为运算选择通道。"
+sop.math.m4:
+  en: "Reference waveform — import a library file as REF (possibly another file); A−REF subtracts it for comparison."
+  zh-CN: "参考波形 — 从库内文件导入作为 REF（可跨文件），A−REF 可做波形减法对比。"
+sop.math.m5:
+  en: "Enable — the result joins the plot as a new channel (formula shown at the panel's top right)."
+  zh-CN: "启用数学通道 — 结果作为新通道加入绘图（右上角显示公式）。"
+sop.sec.report.title:
+  en: "9 · Compare & report"
+  zh-CN: "9 · 对比与报告"
+sop.report.m1:
+  en: "A/B channels — compare any two channels reactively, even from different files."
+  zh-CN: "A/B 通道 — 任意两个通道响应式对比，可跨文件。"
+sop.report.m2:
+  en: "Swap A/B."
+  zh-CN: "交换 A/B。"
+sop.report.m3:
+  en: "Metric table — A and B columns plus the B−A difference with percentages."
+  zh-CN: "指标对比表 — A、B 两列数值与 B−A 差值（含百分比）。"
+sop.report.m4:
+  en: "Export — JSON, CSV and PNG report formats."
+  zh-CN: "导出 — JSON / CSV / PNG 三种报告格式。"
+sop.sec.annotate.title:
+  en: "10 · Annotations"
+  zh-CN: "10 · 标注"
+sop.annotate.m1:
+  en: "Text annotation — right-click the plot, choose \"Text annotation\" and place it with a click; rectangle, ellipse, span, arrow and freehand sketches work the same way."
+  zh-CN: "文字标注 — 右键菜单选「文字标注」，点击位置放置；矩形/椭圆/区间/箭头/画笔标注用法相同。"
+sop.annotate.m2:
+  en: "Anchored to data coordinates — annotations follow zoom and pan and never drift."
+  zh-CN: "锚定数据坐标 — 标注跟随波形缩放平移，永不偏移。"
+sop.sec.annotate.p1:
+  en: "Right-click \"Annotation list\" to edit text/color, delete or jump to an annotation; annotations persist per waveform file."
+  zh-CN: "右键「标注列表」可编辑内容/颜色、删除或跳转到标注；标注按文件持久化。"
+sop.sec.settings.title:
+  en: "11 · Settings & personalization"
+  zh-CN: "11 · 设置与个性化"
+sop.sec.settings.p1:
+  en: "Language — the 中/EN toggle switches instantly and is remembered; theme — light, dark or follow the system."
+  zh-CN: "语言 — 右上角「中/EN」随时切换并记住选择；主题 — 浅色/深色/跟随系统。"
+sop.sec.settings.p2:
+  en: "Storage — change the directory from the library card; GitHub — the header button opens the project page, stars are appreciated."
+  zh-CN: "存储位置 — 在文件库卡片里「修改位置」；GitHub — 右上角按钮直达项目主页，欢迎 Star。"
