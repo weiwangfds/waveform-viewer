@@ -7,5 +7,6 @@ target
 dist
 dist-web
 docs
+!docs/sop
 web-dist
 *.log

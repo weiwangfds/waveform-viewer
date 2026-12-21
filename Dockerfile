@@ -53,6 +53,8 @@ COPY nsh.json nsh.lock icon.svg theme.json tsconfig.json AppWeb.tsx web-host.js 
 COPY locales ./locales
 COPY src ./src
 COPY ext ./ext
+# SopPage.tsx bundles the manual's screenshots from docs/sop.
+COPY docs/sop ./docs/sop
 
 RUN --mount=type=cache,id=cargo-registry-web,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-git-web,target=/usr/local/cargo/git \
