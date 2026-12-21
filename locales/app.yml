@@ -102,6 +102,18 @@ library.title:
 library.subtitle:
   en: "Waveform library · Upload and manage offline captures"
   zh-CN: "波形文件库 · 上传并管理离线波形"
+library.githubLabel:
+  en: "GitHub repository"
+  zh-CN: "GitHub 项目主页"
+library.starPrompt:
+  en: "Waveform Viewer is free and open source. If it helps you, a GitHub star helps more engineers find it."
+  zh-CN: "Waveform Viewer 免费开源。如果它帮到了你，去 GitHub 点个 Star，让更多工程师看到它。"
+library.starAction:
+  en: "Star on GitHub"
+  zh-CN: "去 GitHub 点 Star"
+library.starLater:
+  en: "Later"
+  zh-CN: "稍后"
 library.storageLocation:
   en: "Storage location"
   zh-CN: "存储位置"

@@ -13,6 +13,8 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 </p>
 <p align="center"><sub>Wheel zoom into nanosecond detail, drag panning and smooth zoom-out on a 7-channel capture.</sub></p>
 
+<p align="center">⭐ <b>If Waveform Viewer helps you, please give it a star</b> — it is free, offline and MIT-licensed, and every star helps more engineers find it.</p>
+
 ## Screenshots
 
 <img src="docs/screenshots/waveform.png" alt="Waveform Viewer showing seven channels" width="100%" />
@@ -23,6 +25,18 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 - **Embedded engineers**: analyze SPI / I2C / UART / GPIO timing offline and compare against reference captures.
 - **Electronics students and labs**: free and cross-platform — no MATLAB license or custom plotting scripts required.
 - **Open-source tool enthusiasts**: fully local and offline, MIT licensed, easy to build and contribute to.
+
+## How it compares
+
+| | Waveform Viewer | sigrok / PulseView | glscopeclient | Python scripts (pandas + matplotlib) |
+| --- | --- | --- | --- | --- |
+| Setup | Installer, no dependencies | Install + often manual libsigrok decode setup | Build from source (C++/GTK) | Environment you maintain yourself |
+| Multi-GB captures (80 GB CSV) | Streams into a disk-backed pyramid; smooth zoom/pan | Loads into memory; slows on large captures | Designed for live scopes, heavy on offline files | Loads everything into RAM |
+| Oscilloscope binary imports | Tek/Keysight/LeCroy/Rigol/Siglent/R&S/Yokogawa, auto-detected | Vendor-dependent protocol support | Limited to supported scopes | You write every parser |
+| Measurements, FFT/PSD, THD, report export | Built-in, with A/B compare and batch export | Decoders + basic measurements | Extensive for supported scopes | You write every analysis |
+| Interface | Native desktop UI, English/中文 | GTK desktop UI | GTK desktop UI | Notebooks you re-derive each time |
+| License | MIT | GPL | GPL | — |
+
 
 ## Highlights
 

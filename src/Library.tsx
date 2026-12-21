@@ -1,11 +1,14 @@
-import { createMotion, Image, locale, motions, Scroll, signal, Text, token, View } from "nsh";
-import { Input } from "nsh/base";
+import { createMotion, effect, Image, locale, motions, Scroll, signal, Storage, Text, token, View } from "nsh";
+import { Input, Link } from "nsh/base";
 import appIcon from "../icon.svg";
 import { t } from "nsh/i18n";
 import { ThemeToggle } from "./appearance";
 import { LanguageToggle } from "./i18n";
 import { Hint, Icon } from "./ui/Icon";
 import { primaryButton, secondaryButton } from "./ui/styles";
+
+const REPO_URL = "https://github.com/weiwangfds/waveform-viewer";
+const STAR_PROMPT_KEY = "star-prompt-dismissed";
 
 export interface WaveformFile {
   name: string;
@@ -127,6 +130,19 @@ export function WaveLibrary(props: WaveLibraryProps) {
   const remarkDraft = signal("");
   const tagsDraft = signal("");
   const confirmDelete = signal<string | null>(null);
+  const starPromptDismissed = signal(true);
+  effect(() => {
+    void Storage.getItem(STAR_PROMPT_KEY)
+      .then((raw) => {
+        starPromptDismissed.set(raw === "1");
+      })
+      .catch(() => {});
+  });
+  const dismissStarPrompt = () => {
+    starPromptDismissed.set(true);
+    void Storage.setItem(STAR_PROMPT_KEY, "1").catch(() => {});
+  };
+  const showStarPrompt = () => !starPromptDismissed() && props.files.length > 0;
   return (
     <View testID="home-screen" class="bg-background" style={{ ...motion.style, flex: 1 }}>
       <View style={{ flex: 1, flexDirection: "column", padding: 16, gap: 12 }}>
@@ -151,10 +167,101 @@ export function WaveLibrary(props: WaveLibraryProps) {
             </View>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Link
+              href={REPO_URL}
+              accessibilityLabel={t("library.githubLabel")}
+              title={t("library.githubLabel")}
+              class="border border-border bg-muted/60"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingLeft: 9,
+                paddingRight: 9,
+                paddingTop: 6,
+                paddingBottom: 6,
+                borderRadius: 10,
+                cursor: "pointer",
+              }}
+              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.1)" }}
+              activeStyle={{ opacity: 0.75, transform: "scale(0.97)" }}
+            >
+              <Icon name="star" size={13} />
+              <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "700" }}>
+                GitHub
+              </Text>
+            </Link>
             <LanguageToggle />
             <ThemeToggle />
           </View>
         </View>
+
+        <If when={showStarPrompt()}>
+          <View
+            testID="star-prompt"
+            class="bg-card border border-border"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              paddingLeft: 12,
+              paddingRight: 12,
+              paddingTop: 10,
+              paddingBottom: 10,
+              borderRadius: 12,
+              flexWrap: "wrap",
+            }}
+          >
+            <View
+              class="bg-accent border border-border"
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 9,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Icon name="star" size={17} />
+            </View>
+            <Text class="text-foreground" style={{ fontSize: 12, flex: 1, minWidth: 200 }}>
+              {t("library.starPrompt")}
+            </Text>
+            <Link
+              href={REPO_URL}
+              onPress={() => dismissStarPrompt()}
+              class="bg-primary"
+              style={{
+                ...primaryButton,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                cursor: "pointer",
+              }}
+              hoverStyle={{ opacity: 0.9 }}
+              activeStyle={{ opacity: 0.8, transform: "scale(0.97)" }}
+            >
+              <Icon name="star" size={13} color="inverse" />
+              <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                {t("library.starAction")}
+              </Text>
+            </Link>
+            <View
+              role="button"
+              accessibilityLabel={t("library.starLater")}
+              tooltip={<Hint label={t("library.starLater")} />}
+              onPress={dismissStarPrompt}
+              class="bg-secondary border border-border"
+              style={{ ...smallButton, cursor: "pointer" }}
+              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+            >
+              <Text class="text-secondary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                {t("library.starLater")}
+              </Text>
+            </View>
+          </View>
+        </If>
 
         <If when={!props.hideStorage}>
           <View

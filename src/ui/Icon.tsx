@@ -24,7 +24,8 @@ export type IconName =
   | "trash"
   | "refresh"
   | "popout"
-  | "locate";
+  | "locate"
+  | "star";
 
 export interface IconProps {
   name: IconName;
@@ -302,6 +303,22 @@ export function Icon(props: IconProps) {
             line(8, 11.8, 8, 14.6);
             line(1.4, 8, 4.2, 8);
             line(11.8, 8, 14.6, 8);
+            break;
+          }
+          case "star": {
+            cx.beginPath();
+            const outer = 6.2;
+            const inner = 2.7;
+            for (let i = 0; i < 10; i += 1) {
+              const radius = i % 2 === 0 ? outer : inner;
+              const angle = -Math.PI / 2 + (i * Math.PI) / 5;
+              const x = 8 + radius * Math.cos(angle);
+              const y = 8.3 + radius * Math.sin(angle);
+              if (i === 0) cx.moveTo(x, y);
+              else cx.lineTo(x, y);
+            }
+            cx.closePath();
+            stroke();
             break;
           }
         }
