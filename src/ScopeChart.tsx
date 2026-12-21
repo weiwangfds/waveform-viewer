@@ -392,24 +392,62 @@ export function ScopeChart(props: ScopeChartProps) {
     setViewRange(x0 + delta, x1 + delta);
   };
 
+  // Wheel and pinch events can arrive faster than frames draw. Applying each
+  // one synchronously redraws per event, and when a redraw over a large time
+  // range misses the frame budget the queued gestures replay one by one —
+  // zooming trails the hand. Fold them instead and commit once per frame.
+  let gestureFrame: number | null = null;
+  let pendingZoom: { fraction: number; factor: number } | null = null;
+  let pendingPanX = 0;
+  const flushGesture = () => {
+    gestureFrame = null;
+    if (pendingZoom) {
+      const zoom = pendingZoom;
+      pendingZoom = null;
+      zoomAt(zoom.fraction, zoom.factor);
+    }
+    if (pendingPanX !== 0) {
+      const dx = pendingPanX;
+      pendingPanX = 0;
+      panPixels(dx);
+    }
+  };
+  const scheduleGesture = () => {
+    if (gestureFrame === null) gestureFrame = requestAnimationFrame(flushGesture);
+  };
+
   const handleWheel = (e: WheelEvent) => {
     const lines = e.deltaMode === "lines";
     const dx = lines ? e.delta.x * 24 : e.delta.x;
     const dy = lines ? e.delta.y * 24 : e.delta.y;
     if (e.modifiers.shift || Math.abs(dx) > Math.abs(dy)) {
-      panPixels(Math.abs(dx) > Math.abs(dy) ? dx : dy);
+      pendingPanX += Math.abs(dx) > Math.abs(dy) ? dx : dy;
+      scheduleGesture();
     } else {
       if (!(plotWidth > 0)) return;
       const fraction = e.position.x / plotWidth;
       const factor = lines ? Math.exp(-e.delta.y * 0.15) : Math.exp(-dy * 0.004);
-      zoomAt(fraction, factor);
+      if (pendingZoom) {
+        pendingZoom.factor *= factor;
+        pendingZoom.fraction = fraction;
+      } else {
+        pendingZoom = { fraction, factor };
+      }
+      scheduleGesture();
     }
     updateCursor(e.position.x, e.position.y);
   };
 
   const handlePinch = (delta: number, x: number) => {
     if (!(plotWidth > 0)) return;
-    zoomAt(x / plotWidth, Math.max(0.05, 1 + delta));
+    const factor = Math.max(0.05, 1 + delta);
+    if (pendingZoom) {
+      pendingZoom.factor *= factor;
+      pendingZoom.fraction = x / plotWidth;
+    } else {
+      pendingZoom = { fraction: x / plotWidth, factor };
+    }
+    scheduleGesture();
   };
 
   const timeToX = (time: number, width: number): number => {

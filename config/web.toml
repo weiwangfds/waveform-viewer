@@ -9,12 +9,14 @@
 bind = "0.0.0.0:8080"
 web_dist_dir = "./web-dist"
 # Bounded chunk-write slots; excess requests wait asynchronously (no blocking).
-max_concurrent_uploads = 4
+max_concurrent_uploads = 16
 # Bounded heavy CSV conversions; excess files queue instead of saturating CPU/RAM.
-max_concurrent_conversions = 2
-# Bounded trace/stat/FFT/trigger reads so many zooming clients cannot exhaust
-# the blocking worker pool.
-max_concurrent_queries = 8
+# Sized for beefy hosts (the reference deployment has 128 cores / 2 TB RAM);
+# small machines can lower this or set WAVEFORM_MAX_CONCURRENT_CONVERSIONS.
+max_concurrent_conversions = 16
+# Bounded trace/stat/FFT/trigger reads so a burst of zooming clients cannot
+# exhaust the worker pool. Raise further via WAVEFORM_MAX_CONCURRENT_QUERIES.
+max_concurrent_queries = 64
 
 [storage]
 # Final CSV captures and the .waveforms cache live here.

@@ -130,8 +130,19 @@ export function transformTracePath(trace: string, from: number[], to: number[]):
   if (Math.abs(sx - 1) < 1e-9 && Math.abs(tx) < 1e-9 && Math.abs(sy - 1) < 1e-9 && Math.abs(ty) < 1e-9) {
     return trace;
   }
+  // The transformed path is a stand-in redrawn per frame while the exact view
+  // loads. Cap how many vertices it carries: reparsing and rebuilding an
+  // over-wide full-range path per wheel frame starves the event loop and
+  // makes zooming trail the hand (the exact trace replaces it shortly).
+  let vertexCount = 0;
+  for (let i = 0; i < trace.length; i += 1) {
+    const code = trace.charCodeAt(i);
+    if (code === 77 || code === 76) vertexCount += 1; // "M", "L"
+  }
+  const stride = vertexCount > 6000 ? Math.ceil(vertexCount / 6000) : 1;
   let out = "";
   let index = 0;
+  let emitted = 0;
   const length = trace.length;
   const skipSpace = () => {
     while (index < length && trace.charCodeAt(index) <= 32) index += 1;
@@ -152,6 +163,11 @@ export function transformTracePath(trace: string, from: number[], to: number[]):
     }
     return Number(trace.slice(start, index));
   };
+  const keep = () => {
+    const keepThis = stride <= 1 || emitted % stride === 0;
+    emitted += 1;
+    return keepThis;
+  };
   while (index < length) {
     const cmd = trace[index];
     if (cmd === "M" || cmd === "L") {
@@ -162,7 +178,7 @@ export function transformTracePath(trace: string, from: number[], to: number[]):
         if (index < length) index += 1;
         continue;
       }
-      out += `${cmd}${formatPathCoord(x * sx + tx)} ${formatPathCoord(y * sy + ty)}`;
+      if (keep()) out += `${cmd}${formatPathCoord(x * sx + tx)} ${formatPathCoord(y * sy + ty)}`;
     } else if (cmd === "C") {
       index += 1;
       const x1 = readNumber();
@@ -175,7 +191,8 @@ export function transformTracePath(trace: string, from: number[], to: number[]):
         if (index < length) index += 1;
         continue;
       }
-      out += `C${formatPathCoord(x1 * sx + tx)} ${formatPathCoord(y1 * sy + ty)} ${formatPathCoord(x2 * sx + tx)} ${formatPathCoord(y2 * sy + ty)} ${formatPathCoord(x * sx + tx)} ${formatPathCoord(y * sy + ty)}`;
+      if (keep())
+        out += `C${formatPathCoord(x1 * sx + tx)} ${formatPathCoord(y1 * sy + ty)} ${formatPathCoord(x2 * sx + tx)} ${formatPathCoord(y2 * sy + ty)} ${formatPathCoord(x * sx + tx)} ${formatPathCoord(y * sy + ty)}`;
     } else if (cmd === "V") {
       index += 1;
       const y = readNumber();
@@ -183,7 +200,7 @@ export function transformTracePath(trace: string, from: number[], to: number[]):
         if (index < length) index += 1;
         continue;
       }
-      out += `V${formatPathCoord(y * sy + ty)}`;
+      if (keep()) out += `V${formatPathCoord(y * sy + ty)}`;
     } else {
       index += 1;
     }
