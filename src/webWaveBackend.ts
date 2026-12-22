@@ -6,6 +6,7 @@ import {
   type WaveEngine,
 } from "./waveEngine";
 import { totalChannelCount } from "./scopeData";
+import { parseCatalogResponse, type CatalogCommand, type CatalogState } from "./libraryFolders";
 
 /** Browser XHR, used for chunk uploads: fetch() reports no upload progress.
  * Structurally declared because the app compiles without the DOM lib; the
@@ -441,6 +442,13 @@ class WebWaveEngine implements WaveEngine {
       });
   }
 
+  async snapGuide(time: number, left: number, right: number, targets: number[]): Promise<number[]> {
+    const response = await postJson<{ values: number[] }>(this.url("snap"), {
+      time, left, right, targets, ...this.configPayload(),
+    });
+    return response.values;
+  }
+
   sample(channel: number, time: number): number {
     const key = `${channel}|${time}|${this.configKey()}`;
     const cached = this.sampleCache.get(key);
@@ -715,6 +723,24 @@ export async function fetchWebFiles(apiBase = "/api"): Promise<WebFileInfo[]> {
   }
   const payload = (await response.json()) as { files?: WebFileInfo[] };
   return Array.isArray(payload.files) ? payload.files : [];
+}
+
+/** Runs one folder-catalog command against the server's SQLite library. */
+export async function runWebLibraryCommand(
+  apiBase: string,
+  command: CatalogCommand,
+): Promise<CatalogState> {
+  const base = apiBase.replace(/\/+$/, "");
+  const response = await fetch(`${base}/library`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(command),
+  });
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new Error(errorFromBody(text, response.status));
+  }
+  return parseCatalogResponse(await response.json());
 }
 
 export async function uploadWebFile(apiBase: string, file: File, name: string): Promise<void> {

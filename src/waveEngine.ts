@@ -11,6 +11,7 @@ export interface WaveEngine {
   extent(channel: number, i0: number, i1: number): number[];
   y(channel: number, index: number): number;
   valuesAt(time: number): number[];
+  snapGuide(time: number, left: number, right: number, targets: number[]): Promise<number[]>;
   sample(channel: number, time: number): number;
   trace(channel: number, options: number[]): string;
   stats(channels: number[], x0: number, x1: number): Promise<number[]>;

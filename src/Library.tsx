@@ -1,11 +1,25 @@
-import { createMotion, effect, Image, locale, motions, Scroll, signal, Storage, Text, token, View } from "nsh";
+import { computed, createMotion, effect, Image, locale, motions, Scroll, signal, Storage, Text, token, View } from "nsh";
 import { Input, Link } from "nsh/base";
+import type { MenuItem } from "nsh/desktop";
 import appIcon from "../icon.svg";
 import { t } from "nsh/i18n";
 import { ThemeToggle } from "./appearance";
 import { LanguageToggle } from "./i18n";
+import { ContextMenuHost, openContextMenu } from "./ui/ContextMenu";
 import { Hint, Icon } from "./ui/Icon";
 import { primaryButton, secondaryButton } from "./ui/styles";
+import {
+  ALL_FILES_ID,
+  DEFAULT_FOLDER_ID,
+  EMPTY_CATALOG,
+  flattenFolderTree,
+  folderChildren,
+  folderCounts,
+  folderDepth,
+  folderOf,
+  isInsideFolder,
+  type CatalogState,
+} from "./libraryFolders";
 
 const REPO_URL = "https://github.com/weiwangfds/waveform-viewer";
 const STAR_PROMPT_KEY = "star-prompt-dismissed";
@@ -92,6 +106,15 @@ export interface WaveLibraryProps {
   onRetryBuild: (task: BuildTask) => void;
   onDismissBuild: (task: BuildTask) => void;
   onOpenSop?: () => void;
+  /** Folder catalog and its mutations; absent callers keep the flat list. */
+  catalog?: CatalogState;
+  selectedFolderId?: number;
+  onSelectFolder?: (id: number) => void;
+  onCreateFolder?: (parent: number, name: string) => void;
+  onRenameFolder?: (id: number, name: string) => void;
+  onDeleteFolder?: (id: number) => void;
+  onMoveFolder?: (id: number, parent: number) => void;
+  onMoveFile?: (name: string, folder: number) => void;
 }
 
 const parseTags = (raw: string): string[] => {
@@ -143,6 +166,144 @@ export function WaveLibrary(props: WaveLibraryProps) {
   const tagsDraft = signal("");
   const confirmDelete = signal<string | null>(null);
   const starPromptDismissed = signal(true);
+  // Folder tree state; the panel only renders when the host wires a catalog.
+  // props are reactive getters read once per run: derive render values with
+  // `computed` so catalog and selection changes flow into the tree.
+  const folderPanel = props.onSelectFolder !== undefined;
+  const catalog = computed(() => props.catalog ?? EMPTY_CATALOG);
+  const selectedFolder = computed(() => props.selectedFolderId ?? ALL_FILES_ID);
+  const collapsedFolders = signal<Set<number>>(new Set());
+  const folderEditor = signal<{ mode: "create"; parent: number } | { mode: "rename"; id: number } | null>(null);
+  const folderDraft = signal("");
+  const dragOverFolders = signal<Set<number>>(new Set());
+  const confirmFolderDelete = signal<number | null>(null);
+  const toggleFolder = (id: number) => {
+    collapsedFolders.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const canAcceptDrop = (value: unknown, targetId: number): boolean => {
+    if (!value || typeof value !== "object") return false;
+    const payload = value as { kind?: unknown };
+    if (payload.kind === "file" && typeof (value as { name?: unknown }).name === "string") return true;
+    if (payload.kind === "folder" && typeof (value as { id?: unknown }).id === "number") {
+      const id = (value as { id: number }).id;
+      return id !== targetId && !isInsideFolder(catalog().folders, id, targetId);
+    }
+    return false;
+  };
+  const markDragOver = (id: number, over: boolean) => {
+    dragOverFolders.update((prev) => {
+      const next = new Set(prev);
+      if (over) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+  const dropIntoFolder = (targetId: number) => (e: { value: unknown }) => {
+    markDragOver(targetId, false);
+    if (!canAcceptDrop(e.value, targetId)) return;
+    const payload = e.value as { kind?: unknown };
+    if (payload.kind === "file") {
+      const name = (e.value as { name: string }).name;
+      props.onMoveFile?.(name, targetId);
+    } else if (payload.kind === "folder") {
+      const id = (e.value as { id: number }).id;
+      props.onMoveFolder?.(id, targetId);
+    }
+  };
+  const submitFolderEditor = () => {
+    const draft = folderDraft().trim();
+    const editor = folderEditor();
+    folderEditor.set(null);
+    if (!draft || !editor) return;
+    if (editor.mode === "create") props.onCreateFolder?.(editor.parent, draft);
+    else props.onRenameFolder?.(editor.id, draft);
+  };
+  const openFolderMenu = (node: { id: number; name: string } | null, at: { x: number; y: number }) => {
+    const items: MenuItem[] = [];
+    if (node === null) {
+      items.push({
+        label: t("library.folderNew"),
+        onSelect: () => {
+          folderDraft.set("");
+          folderEditor.set({ mode: "create", parent: ALL_FILES_ID });
+        },
+      });
+    } else {
+      items.push({
+        label: t("library.folderNewSub"),
+        onSelect: () => {
+          folderDraft.set("");
+          folderEditor.set({ mode: "create", parent: node.id });
+        },
+      });
+      if (node.id > DEFAULT_FOLDER_ID) {
+        items.push({ type: "separator" });
+        items.push({
+          label: t("common.rename"),
+          onSelect: () => {
+            folderDraft.set(node.name);
+            folderEditor.set({ mode: "rename", id: node.id });
+          },
+        });
+        items.push({
+          label: t("common.delete"),
+          onSelect: () => confirmFolderDelete.set(node.id),
+        });
+      }
+    }
+    if (items.length) openContextMenu(items, at);
+  };
+  const fileMenu = (item: WaveformFile, at: { x: number; y: number }) => {
+    const meta = item.meta;
+    const currentFolder = folderOf(catalog(), item.name);
+    const items: MenuItem[] = [
+      { label: t("common.open"), onSelect: () => props.onOpen(item) },
+      {
+        label: t("library.renameShort"),
+        onSelect: () => {
+          nameDraft.set(item.name);
+          editingName.set(item.name);
+        },
+      },
+      {
+        label: t("library.metaShort"),
+        onSelect: () => {
+          remarkDraft.set(meta?.remark ?? "");
+          tagsDraft.set((meta?.tags ?? []).join(", "));
+          editingMeta.set(item.name);
+        },
+      },
+    ];
+    if (props.onMoveFile !== undefined) {
+      const targets: { id: number; label: string }[] = [];
+      if (currentFolder !== DEFAULT_FOLDER_ID) targets.push({ id: DEFAULT_FOLDER_ID, label: t("library.folderDefault") });
+      for (const node of catalog().folders) {
+        if (node.id === currentFolder) continue;
+        const indent = "　".repeat(folderDepth(catalog().folders, node.id));
+        targets.push({ id: node.id, label: `${indent}${node.name}` });
+      }
+      if (targets.length) {
+        items.push({ type: "separator" });
+        for (const target of targets.slice(0, 14)) {
+          items.push({
+            label: `${t("library.moveTo")} ${target.label}`,
+            onSelect: () => props.onMoveFile?.(item.name, target.id),
+          });
+        }
+      }
+    }
+    items.push({ type: "separator" });
+    items.push({
+      label: t("library.deleteShort"),
+      onSelect: () => confirmDelete.set(item.name),
+    });
+    openContextMenu(items, at);
+  };
   effect(() => {
     void Storage.getItem(STAR_PROMPT_KEY)
       .then((raw) => {
@@ -155,6 +316,20 @@ export function WaveLibrary(props: WaveLibraryProps) {
     void Storage.setItem(STAR_PROMPT_KEY, "1").catch(() => {});
   };
   const showStarPrompt = () => !starPromptDismissed() && props.files.length > 0;
+  // Visible rows: everything under "All files", or one folder's members.
+  const visibleFiles = computed(() =>
+    folderPanel && selectedFolder() !== ALL_FILES_ID
+      ? props.files.filter((file) => folderOf(catalog(), file.name) === selectedFolder())
+      : props.files,
+  );
+  const folderRows = computed(() => flattenFolderTree(catalog().folders, collapsedFolders()));
+  const fileCounts = computed(() => folderCounts(catalog(), props.files.map((file) => file.name)));
+  const selectedFolderName = computed(() => {
+    const selected = selectedFolder();
+    if (selected === ALL_FILES_ID) return "";
+    if (selected === DEFAULT_FOLDER_ID) return t("library.folderDefault");
+    return catalog().folders.find((folder) => folder.id === selected)?.name ?? "";
+  });
   return (
     <View testID="home-screen" class="bg-background" style={{ ...motion.style, flex: 1 }}>
       <View style={{ flex: 1, flexDirection: "column", padding: 16, gap: 12 }}>
@@ -493,11 +668,340 @@ export function WaveLibrary(props: WaveLibraryProps) {
           class="bg-card border border-border"
           style={{
             flex: 1,
-            flexDirection: "column",
+            flexDirection: "row",
             borderRadius: 12,
             overflow: "hidden",
           }}
         >
+          {folderPanel ? (
+            <View
+              testID="library-folder-panel"
+              style={{
+                width: 226,
+                flexShrink: 0,
+                flexDirection: "column",
+                borderRightWidth: 1,
+                borderRightColor: "rgba(127,127,127,0.14)",
+                backgroundColor: "rgba(127,127,127,0.04)",
+              }}
+            >
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingLeft: 12,
+                  paddingRight: 8,
+                  paddingTop: 10,
+                  paddingBottom: 6,
+                }}
+              >
+                <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "700" }}>
+                  {t("library.foldersTitle")}
+                </Text>
+                <View
+                  role="button"
+                  testID="folder-new"
+                  accessibilityLabel={t("library.folderNew")}
+                  tooltip={<Hint label={t("library.folderNew")} />}
+                  onPress={() => {
+                    folderDraft.set("");
+                    folderEditor.set({
+                      mode: "create",
+                      parent: selectedFolder() > DEFAULT_FOLDER_ID ? selectedFolder() : ALL_FILES_ID,
+                    });
+                  }}
+                  class="bg-secondary border border-border"
+                  style={iconAction}
+                  hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                  activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                >
+                  <Icon name="plus" size={14} />
+                </View>
+              </View>
+              <Scroll style={{ flex: 1 }}>
+                <View style={{ flexDirection: "column", padding: 6, gap: 2 }}>
+                  <View
+                    role="button"
+                    testID="library-folder-all"
+                    accessibilityLabel={t("library.folderAll")}
+                    onPress={() => props.onSelectFolder?.(ALL_FILES_ID)}
+                    onContextMenu={(e) => openFolderMenu(null, e.pagePosition)}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 7,
+                      paddingLeft: 8,
+                      paddingRight: 8,
+                      paddingTop: 6,
+                      paddingBottom: 6,
+                      borderRadius: 8,
+                      cursor: "pointer",
+                      backgroundColor: selectedFolder() === ALL_FILES_ID ? "rgba(59,130,246,0.12)" : undefined,
+                    }}
+                    hoverStyle={{ backgroundColor: "rgba(127,127,127,0.1)" }}
+                    activeStyle={{ opacity: 0.78 }}
+                  >
+                    <Icon name="folder" size={14} />
+                    <Text
+                      class="text-card-foreground"
+                      style={{
+                        fontSize: 12,
+                        fontWeight: selectedFolder() === ALL_FILES_ID ? "600" : "500",
+                        flex: 1,
+                        minWidth: 0,
+                      }}
+                    >
+                      {t("library.folderAll")}
+                    </Text>
+                    <Text class="text-muted-foreground" style={{ fontSize: 11, fontVariant: ["tabular-nums"] }}>
+                      {props.files.length}
+                    </Text>
+                  </View>
+                  <View
+                    role="button"
+                    testID="library-folder-default"
+                    accessibilityLabel={t("library.folderDefault")}
+                    onPress={() => props.onSelectFolder?.(DEFAULT_FOLDER_ID)}
+                    onDrop={dropIntoFolder(DEFAULT_FOLDER_ID)}
+                    onDragEnter={() => markDragOver(DEFAULT_FOLDER_ID, true)}
+                    onDragLeave={() => markDragOver(DEFAULT_FOLDER_ID, false)}
+                    canDrop={(value: unknown) => canAcceptDrop(value, DEFAULT_FOLDER_ID)}
+                    onContextMenu={(e) => openFolderMenu(null, e.pagePosition)}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 7,
+                      paddingLeft: 8,
+                      paddingRight: 8,
+                      paddingTop: 6,
+                      paddingBottom: 6,
+                      borderRadius: 8,
+                      cursor: "pointer",
+                      backgroundColor: dragOverFolders().has(DEFAULT_FOLDER_ID)
+                        ? "rgba(59,130,246,0.16)"
+                        : selectedFolder() === DEFAULT_FOLDER_ID
+                          ? "rgba(59,130,246,0.12)"
+                          : undefined,
+                    }}
+                    hoverStyle={{
+                      backgroundColor: dragOverFolders().has(DEFAULT_FOLDER_ID)
+                        ? "rgba(59,130,246,0.16)"
+                        : "rgba(127,127,127,0.1)",
+                    }}
+                    activeStyle={{ opacity: 0.78 }}
+                  >
+                    <Icon name="folder" size={14} />
+                    <Text
+                      class="text-card-foreground"
+                      style={{
+                        fontSize: 12,
+                        fontWeight: selectedFolder() === DEFAULT_FOLDER_ID ? "600" : "500",
+                        flex: 1,
+                        minWidth: 0,
+                      }}
+                    >
+                      {t("library.folderDefault")}
+                    </Text>
+                    <Text class="text-muted-foreground" style={{ fontSize: 11, fontVariant: ["tabular-nums"] }}>
+                      {fileCounts().get(DEFAULT_FOLDER_ID) ?? 0}
+                    </Text>
+                  </View>
+                  <Each of={folderRows()} key={(row) => row.node.id}>
+                    {(row) => {
+                      const node = row().node;
+                      const depth = row().depth;
+                      const hasChildren = folderChildren(catalog().folders, node.id).length > 0;
+                      const collapsed = collapsedFolders().has(node.id);
+                      const selected = selectedFolder() === node.id;
+                      const dragOver = dragOverFolders().has(node.id);
+                      return (
+                        <View style={{ flexDirection: "column", gap: 2 }}>
+                          <View
+                            role="button"
+                            testID={`library-folder-${node.name}`}
+                            accessibilityLabel={node.name}
+                            onPress={() => props.onSelectFolder?.(node.id)}
+                            dragValue={{ kind: "folder", id: node.id }}
+                            canDrop={(value: unknown) => canAcceptDrop(value, node.id)}
+                            onDragEnter={() => markDragOver(node.id, true)}
+                            onDragLeave={() => markDragOver(node.id, false)}
+                            onDrop={dropIntoFolder(node.id)}
+                            onContextMenu={(e) => openFolderMenu(node, e.pagePosition)}
+                            style={{
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: 5,
+                              paddingLeft: 4 + depth * 13,
+                              paddingRight: 8,
+                              paddingTop: 6,
+                              paddingBottom: 6,
+                              borderRadius: 8,
+                              cursor: "pointer",
+                              backgroundColor: dragOver
+                                ? "rgba(59,130,246,0.16)"
+                                : selected
+                                  ? "rgba(59,130,246,0.12)"
+                                  : undefined,
+                            }}
+                            hoverStyle={{
+                              backgroundColor: dragOver
+                                ? "rgba(59,130,246,0.16)"
+                                : "rgba(127,127,127,0.1)",
+                            }}
+                            activeStyle={{ opacity: 0.78 }}
+                          >
+                            <If when={hasChildren}>
+                              <View
+                                role="button"
+                                testID={`folder-toggle-${node.name}`}
+                                accessibilityLabel={node.name}
+                                onPress={() => toggleFolder(node.id)}
+                                style={{ width: 16, height: 16, alignItems: "center", justifyContent: "center", cursor: "pointer" }}
+                              >
+                                <Icon name={collapsed ? "chevronRight" : "chevronDown"} size={12} color="muted" />
+                              </View>
+                            </If>
+                            <If when={!hasChildren}>
+                              <View style={{ width: 16, height: 16 }} />
+                            </If>
+                            <Icon name={selected && !collapsed ? "folderOpen" : "folder"} size={14} />
+                            <Text
+                              class="text-card-foreground"
+                              style={{
+                                fontSize: 12,
+                                fontWeight: selected ? "600" : "500",
+                                flex: 1,
+                                minWidth: 0,
+                              }}
+                            >
+                              {node.name}
+                            </Text>
+                            <Text class="text-muted-foreground" style={{ fontSize: 11, fontVariant: ["tabular-nums"] }}>
+                              {fileCounts().get(node.id) ?? 0}
+                            </Text>
+                          </View>
+                          <If when={confirmFolderDelete() === node.id}>
+                            <View
+                              testID={`folder-delete-confirm-${node.name}`}
+                              class="border border-destructive/30 bg-destructive/10"
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                gap: 8,
+                                paddingLeft: 8,
+                                paddingRight: 8,
+                                paddingTop: 6,
+                                paddingBottom: 6,
+                                borderRadius: 8,
+                              }}
+                            >
+                              <Text class="text-destructive" style={{ fontSize: 11, flex: 1, minWidth: 0 }}>
+                                {t("library.folderDeleteConfirm", { name: node.name })}
+                              </Text>
+                              <View
+                                role="button"
+                                testID={`folder-delete-confirm-button-${node.name}`}
+                                accessibilityLabel={t("library.folderDeleteButton")}
+                                onPress={() => {
+                                  props.onDeleteFolder?.(node.id);
+                                  confirmFolderDelete.set(null);
+                                }}
+                                class="bg-destructive"
+                                style={{ ...smallButton, borderWidth: 0, cursor: "pointer" }}
+                                hoverStyle={{ opacity: 0.88 }}
+                                activeStyle={{ transform: "scale(0.97)" }}
+                              >
+                                <Text class="text-primary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                                  {t("library.folderDeleteButton")}
+                                </Text>
+                              </View>
+                              <View
+                                role="button"
+                                testID={`folder-delete-cancel-${node.name}`}
+                                accessibilityLabel={t("library.cancelFolderDelete")}
+                                onPress={() => confirmFolderDelete.set(null)}
+                                class="bg-secondary border border-border"
+                                style={{ ...smallButton, cursor: "pointer" }}
+                                hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                                activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                              >
+                                <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                                  {t("common.cancel")}
+                                </Text>
+                              </View>
+                            </View>
+                          </If>
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </Scroll>
+              <If when={folderEditor() !== null}>
+                <View
+                  testID="folder-editor"
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    padding: 8,
+                    borderTopWidth: 1,
+                    borderTopColor: "rgba(127,127,127,0.14)",
+                  }}
+                >
+                  <Input
+                    testID="folder-name-input"
+                    class="text-foreground border border-border bg-background"
+                    value={folderDraft()}
+                    autoFocus
+                    selectTextOnFocus
+                    maxLength={80}
+                    placeholder={t("library.folderNamePlaceholder")}
+                    onChange={(e) => folderDraft.set(e.value)}
+                    onSubmit={submitFolderEditor}
+                    style={{
+                      flex: 1,
+                      height: 28,
+                      paddingLeft: 8,
+                      paddingRight: 8,
+                      fontSize: 12,
+                      borderRadius: 7,
+                    }}
+                  />
+                  <View
+                    role="button"
+                    testID="folder-editor-save"
+                    accessibilityLabel={t("library.saveFolderName")}
+                    onPress={submitFolderEditor}
+                    class="bg-primary"
+                    style={{ ...smallButton, borderWidth: 0, cursor: "pointer" }}
+                    hoverStyle={{ opacity: 0.88 }}
+                    activeStyle={{ transform: "scale(0.97)" }}
+                  >
+                    <Text class="text-primary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                      {t("common.save")}
+                    </Text>
+                  </View>
+                  <View
+                    role="button"
+                    testID="folder-editor-cancel"
+                    accessibilityLabel={t("library.cancelFolderEditor")}
+                    onPress={() => folderEditor.set(null)}
+                    class="bg-secondary border border-border"
+                    style={{ ...smallButton, cursor: "pointer" }}
+                    hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                    activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                  >
+                    <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                      {t("common.cancel")}
+                    </Text>
+                  </View>
+                </View>
+              </If>
+            </View>
+          ) : null}
+          <View style={{ flex: 1, minWidth: 0, flexDirection: "column" }}>
           <View
             style={{
               flexDirection: "row",
@@ -511,10 +1015,19 @@ export function WaveLibrary(props: WaveLibraryProps) {
               borderBottomColor: "rgba(127,127,127,0.14)",
             }}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
               <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
                 {t("library.filesTitle")}
               </Text>
+              <If when={selectedFolderName() !== ""}>
+                <Text
+                  testID="library-folder-breadcrumb"
+                  class="text-muted-foreground"
+                  style={{ fontSize: 12, fontWeight: "500" }}
+                >
+                  {selectedFolderName()}
+                </Text>
+              </If>
               <View
                 class="bg-muted"
                 style={{
@@ -526,7 +1039,7 @@ export function WaveLibrary(props: WaveLibraryProps) {
                 }}
               >
                 <Text class="text-muted-foreground" style={{ fontSize: 10, fontWeight: "600" }}>
-                  {props.files.length}
+                  {visibleFiles().length}
                 </Text>
               </View>
             </View>
@@ -569,6 +1082,16 @@ export function WaveLibrary(props: WaveLibraryProps) {
               </Text>
               <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
                 {t("library.emptyHint")}
+              </Text>
+            </View>
+          ) : visibleFiles().length === 0 ? (
+            <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 7 }}>
+              <Icon name="folder" size={40} color="muted" />
+              <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
+                {t("library.folderEmpty")}
+              </Text>
+              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                {t("library.folderEmptyHint")}
               </Text>
             </View>
           ) : (
@@ -718,7 +1241,7 @@ export function WaveLibrary(props: WaveLibraryProps) {
                     );
                   }}
                 </Each>
-                <Each of={props.files} key={(file) => file.path}>
+                <Each of={visibleFiles()} key={(file) => file.path}>
                   {(file) => {
                     const item = file();
                     const meta = item.meta;
@@ -745,6 +1268,8 @@ export function WaveLibrary(props: WaveLibraryProps) {
                       <View
                         testID={`wave-file-card-${item.name}`}
                         class="bg-background border border-border"
+                        dragValue={props.onMoveFile !== undefined ? { kind: "file", name: item.name } : undefined}
+                        onContextMenu={(e) => fileMenu(item, e.pagePosition)}
                         style={{
                           flexDirection: "column",
                           gap: 8,
@@ -1116,8 +1641,10 @@ export function WaveLibrary(props: WaveLibraryProps) {
               </View>
             </Scroll>
           )}
+          </View>
         </View>
       </View>
+      <ContextMenuHost />
     </View>
   );
 }

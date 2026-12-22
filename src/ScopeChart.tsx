@@ -1,4 +1,4 @@
-import { Canvas, computed, effect, pixelRatio, Scroll, signal, Text, token, View, type Accessor, type GestureResponderEvent, type Signal, type ViewRef, type WheelEvent } from "nsh";
+import { Canvas, computed, effect, keymap, pixelRatio, Scroll, signal, Storage, Text, token, View, type Accessor, type GestureResponderEvent, type ScrollRef, type Signal, type ViewRef, type WheelEvent } from "nsh";
 import { Window, type MenuItem } from "nsh/desktop";
 import { isDark, resolveTheme } from "nsh-o11y";
 import {
@@ -7,7 +7,7 @@ import {
   channelLabel,
   clampView,
   computeChannelStats,
-  emptyMeasureState,
+  snapGuide,
   formatTimeAdaptive,
   formatTimeValue,
   mathRevision,
@@ -17,14 +17,7 @@ import {
   store,
   totalChannelCount,
   zoomRange,
-  type AnnotationAnchor,
-  type AnnotationDrawTool,
-  type AnnotationShapeDraft,
-  type AnnotationState,
-  type WaveAnnotation,
-  type CursorLine,
   type MathConfig,
-  type MeasureState,
   type ReferenceState,
 } from "./scopeData";
 import {
@@ -36,20 +29,17 @@ import {
 } from "./scope/constants";
 import { drawScopeOverlay, drawSharedXAxis, drawWaveLanes } from "./scope/draw";
 import {
-  buildAnnotationLabel,
   buildCursorLabel,
   buildHoverInfo,
-  buildMarkerLabel,
-  hitTestMeasurement,
   hitsWaveformEnvelope,
 } from "./scope/labels";
+import { GuidePanel, type GuidePanelMode } from "./GuidePanel";
+import { contains, frameSelection, inFrame, normalizedBox, pinGuides, releaseFrame } from "./scope/guideFrames";
+import { guideHit, type GuideRegion } from "./scope/drawGuides";
 import {
-  ANNOTATION_SHAPE_META,
-  DRAW_TOOL_SHAPES,
-  annotationDrawHint,
-  annotationShapeLabel,
-  hitTestAnnotation,
-} from "./scope/annotations";
+  dimensionText, emptyGuides, guideStorageKey, guideText, nextLabel, operands, parseGuides, removeGuideItem,
+  type Dimension, type Guide, type GuideFrame, type GuideState,
+} from "./scope/guides";
 import {
   buildChannelLanes,
   buildLaneEntries,
@@ -63,7 +53,7 @@ import {
   scaleLaneHeights,
   totalLaneHeight,
 } from "./scope/model";
-import type { AnnotationPreview, HoverInfo, LaneEntry, PlotHit, PlotRange, TriggerMarker } from "./scope/types";
+import type { BoxRect, HoverInfo, LaneEntry, PlotHit, PlotRange, TriggerMarker } from "./scope/types";
 import { t } from "nsh/i18n";
 import { AutoMeasurePanel, AUTO_MEASURE_WINDOW_ID } from "./AutoMeasurePanel";
 import { SpectrumPanel } from "./SpectrumPanel";
@@ -72,8 +62,20 @@ import { TriggerPanel } from "./TriggerPanel";
 import { HistogramPanel } from "./HistogramPanel";
 import { MathPanel, type ReferenceFile } from "./MathPanel";
 import { defaultChannelName } from "./i18n";
-import { AnnotationPanel } from "./AnnotationPanel";
+import { LaneRangeLabel } from "./LaneRangeLabel";
 import { openContextMenu } from "./ui/ContextMenu";
+import {
+  DEFAULT_VOLTAGE_UNIT,
+  applyManualBound,
+  formatRangeValue,
+  formatVoltage,
+  laneRangeKey,
+  parseRangeValue,
+  voltageUnitFor,
+  type ManualRange,
+  type ManualRanges,
+  type VoltageUnit,
+} from "./scope/rangeSettings";
 
 const FILL = { position: "absolute" as const, left: 0, top: 0, right: 0, bottom: 0 };
 
@@ -84,23 +86,11 @@ export interface ScopeChartProps {
   fitUnits: Signal<number>;
   channelNames: Accessor<string[]>;
   view: Signal<[number, number] | null>;
-  measurement: Signal<MeasureState>;
-  annotations: Signal<AnnotationState>;
-  annotationsOpen: Signal<boolean>;
-  onAddAnnotation: (
-    time: number,
-    endTime?: number | null,
-    labelFy?: number | null,
-    labelAnchor?: AnnotationAnchor | null,
-  ) => void;
-  onAddShapeAnnotation: (draft: AnnotationShapeDraft) => void;
-  onEditAnnotation: (id: number) => void;
-  onDeleteAnnotation: (id: number) => void;
-  onClearAnnotations: () => void;
+  path: string;
   autoRange: Accessor<boolean>;
   smooth: Accessor<boolean>;
-  annotationTool: Signal<AnnotationDrawTool | null>;
   boxZoom: Signal<boolean>;
+  pinMode: Signal<boolean>;
   showStats: Accessor<boolean>;
   showSpectrum: Accessor<boolean>;
   showReport: Accessor<boolean>;
@@ -120,9 +110,11 @@ export interface ScopeChartProps {
   onActiveMathSlotChange: (slot: number) => void;
   onMathSlotChange: (slot: number, patch: Partial<MathConfig>) => void;
   onReferenceChange: (next: ReferenceState) => void;
+  manualRanges: Accessor<ManualRanges>;
+  onManualRangesChange: (next: ManualRanges) => void;
 }
 
-type PlotGesture = "pan" | "box" | "shape" | "xLine" | "yLine" | "xArrow" | "yArrow";
+type PlotGesture = "pan" | "box" | "seal" | "xLine" | "yLine" | "xArrow" | "yArrow";
 
 /** Offline oscilloscope: stacked lanes (or merged overlay), labels on the left, one shared time axis, wheel/pinch zoom, drag pan and per-channel hover readout. */
 export function ScopeChart(props: ScopeChartProps) {
@@ -130,15 +122,13 @@ export function ScopeChart(props: ScopeChartProps) {
   const channelCount = computed(() => meta()?.channels ?? 0);
   const cursorFrac = signal<{ fx: number; fy: number } | null>(null);
   const boxSelection = signal<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
-  const shapePreview = signal<AnnotationPreview | null>(null);
   let plotWidth = 0;
   let plotHeight = 0;
   let drag:
     | { kind: "pan"; startX: number; range: [number, number]; lastX: number; lastY: number }
-    | { kind: "box"; startX: number; startY: number }
-    | { kind: "shape"; tool: AnnotationDrawTool; startX: number; startY: number; points: { x: number; y: number }[] }
-    | { kind: "xLine" | "yLine"; lineId: number; startX: number; range: [number, number] }
-    | { kind: "xArrow" | "yArrow"; startX: number; range: [number, number] }
+    | { kind: "box"; startX: number; startY: number; pin: boolean }
+    | { kind: "resize"; frame: GuideFrame; left: boolean; upper: boolean }
+    | (PlotHit & { dx: number; dy: number; samplesOnly: boolean })
     | null = null;
   const viewportH = signal(0);
   const plotWidthPx = signal(0);
@@ -177,6 +167,7 @@ export function ScopeChart(props: ScopeChartProps) {
     if (viewAnimTarget && view !== viewAnimTarget) cancelViewAnimation();
   });
   let contentRef: ViewRef | null = null;
+  let scrollRef: ScrollRef | null = null;
   let laneDrag: { from: number; containerTop: number; heights: number[] } | null = null;
   let resizeDrag:
     | {
@@ -241,35 +232,6 @@ export function ScopeChart(props: ScopeChartProps) {
     props.view.set(clampView(time - span / 2, time + span / 2, m.span, m.step));
   };
 
-  const jumpToAnnotation = (annotation: WaveAnnotation) => {
-    const m = meta();
-    if (!m || !(m.span > 0)) return;
-    cancelViewAnimation();
-    let start = annotation.time;
-    let end = annotation.endTime ?? annotation.time;
-    if (annotation.points) {
-      for (const point of annotation.points) {
-        if (point.time < start) start = point.time;
-        if (point.time > end) end = point.time;
-      }
-    }
-    if (!(end > start)) end = start;
-    const current = currentRange();
-    const currentSpan = current[1] - current[0];
-    const baseSpan = Math.min(m.span, Math.max(m.step * 10, m.span * 0.1));
-    const rangeSpan = end - start;
-    const span = Math.min(
-      m.span,
-      Math.max(
-        m.step * 2,
-        rangeSpan > 0 ? Math.max(baseSpan, rangeSpan * 1.4) : Math.min(baseSpan, currentSpan),
-      ),
-    );
-    const center = (start + end) / 2;
-    markInteractive();
-    props.view.set(clampView(center - span / 2, center + span / 2, m.span, m.step));
-  };
-
   const setViewRange = (a: number, b: number) => {
     const m = meta();
     if (!m || !(m.span > 0)) return;
@@ -314,18 +276,30 @@ export function ScopeChart(props: ScopeChartProps) {
     mathRevision();
     const m = meta();
     if (!m) return [];
-    return computeLaneRanges(m, lanes(), props.autoRange(), currentRange());
+    return computeLaneRanges(m, lanes(), props.autoRange(), currentRange(), props.manualRanges());
   });
+
+  // Each lane reads its voltages in one unit, chosen from its range: 0.637 V shows as 637 mV.
+  const laneUnits = computed<VoltageUnit[]>(() =>
+    laneRanges().map((range) => voltageUnitFor(range.min, range.max)),
+  );
 
   const channelLanes = computed<number[]>(() =>
     buildChannelLanes(totalChannelCount(channelCount()), lanes()),
   );
 
+  // Readouts speak the unit of the lane the channel is drawn in.
+  const voltageText = (channel: number, value: number): string => {
+    const lane = channelLanes()[channel];
+    const unit = lane >= 0 ? laneUnits()[lane] : undefined;
+    return unit ? formatVoltage(value, unit) : value.toFixed(3);
+  };
+
   const channelArea = (
     channel: number,
   ): { top: number; height: number; padY: number; traceHeight: number; y0: number; y1: number } | null => {
     const ls = lanes();
-    const lane = channelLanes()[channel];
+    const lane = channelLanes()[channel] ?? -1;
     if (lane < 0 || lane >= ls.length) return null;
     const range = laneRanges()[lane];
     if (!range) return null;
@@ -336,7 +310,7 @@ export function ScopeChart(props: ScopeChartProps) {
     return { top: bounds.top, height: bounds.height, padY, traceHeight, y0: range.y0, y1: range.y1 };
   };
 
-  const anchorAtY = (y: number): AnnotationAnchor | null => {
+  const anchorAtY = (y: number): Dimension["anchor"] | null => {
     const groups = lanes();
     const ranges = laneRanges();
     if (!groups.length || !ranges.length || !(plotHeight > 0)) return null;
@@ -358,13 +332,101 @@ export function ScopeChart(props: ScopeChartProps) {
   const laneRangeText = (lane: number, which: "min" | "max") => {
     const r = laneRanges()[lane];
     if (!r) return "–";
-    const v = which === "min" ? r.min : r.max;
-    return Number.isFinite(v) ? v.toFixed(3) : "–";
+    return formatVoltage(which === "min" ? r.min : r.max, laneUnits()[lane] ?? DEFAULT_VOLTAGE_UNIT);
+  };
+
+  const rangeEdit = signal<{ laneKey: string; which: "min" | "max"; initial: string; unit: VoltageUnit } | null>(
+    null,
+  );
+  const rangeDraft = signal("");
+
+  const laneIndexForKey = (laneKey: string) =>
+    lanes().findIndex((channels) => laneRangeKey(channels) === laneKey);
+
+  const laneRange = (laneKey: string): ManualRange | null => {
+    const lane = laneIndexForKey(laneKey);
+    const range = lane >= 0 ? laneRanges()[lane] : undefined;
+    return range ? { min: range.min, max: range.max } : null;
+  };
+
+  const startRangeEdit = (laneKey: string, which: "min" | "max") => {
+    const current = laneRange(laneKey);
+    if (!current) return;
+    // Typed in the lane's unit, the one its label shows.
+    const lane = laneIndexForKey(laneKey);
+    const unit = lane >= 0 ? laneUnits()[lane] : undefined;
+    if (!unit) return;
+    const initial = formatRangeValue((which === "min" ? current.min : current.max) / unit.scale);
+    rangeDraft.set(initial);
+    rangeEdit.set({ laneKey, which, initial, unit });
+  };
+
+  // Enter and blur both commit; the second call finds no edit left and does nothing.
+  const commitRangeEdit = () => {
+    const edit = rangeEdit();
+    if (!edit) return;
+    rangeEdit.set(null);
+    keepLanesInPlace();
+    const draft = rangeDraft();
+    if (draft === edit.initial) return;
+    const value = parseRangeValue(draft, edit.unit);
+    const current = laneRange(edit.laneKey);
+    if (value === null || !current) return;
+    props.onManualRangesChange({
+      ...props.manualRanges(),
+      [edit.laneKey]: applyManualBound(current, edit.which, value),
+    });
+  };
+
+  // Focusing an editor near the bottom edge makes the host scroll it into view, even
+  // past the end of lanes that fit the viewport, and the shift stays: the top label
+  // ends up cut. Lanes that fit belong at offset 0, so put them back.
+  const keepLanesInPlace = () => {
+    if (contentHeight() <= viewportH()) scrollRef?.scrollTo({ y: 0, animated: false });
+  };
+  // The host scrolls as the focus arrives; correct it on the next tick.
+  const onRangeEditorFocus = () => setTimeout(keepLanesInPlace, 0);
+
+  const cancelRangeEdit = () => {
+    rangeEdit.set(null);
+    keepLanesInPlace();
+  };
+
+  const resetRange = (laneKey: string | null) => {
+    const current = props.manualRanges();
+    if (laneKey === null) {
+      if (Object.keys(current).length) props.onManualRangesChange({});
+      return;
+    }
+    if (!(laneKey in current)) return;
+    const next = { ...current };
+    delete next[laneKey];
+    props.onManualRangesChange(next);
+  };
+
+  const openRangeMenu = (laneKey: string, at: { x: number; y: number }) => {
+    const manual = props.manualRanges();
+    const items: MenuItem[] = [
+      { label: t("scope.range.editMax"), onSelect: () => startRangeEdit(laneKey, "max") },
+      { label: t("scope.range.editMin"), onSelect: () => startRangeEdit(laneKey, "min") },
+    ];
+    const manualCount = Object.keys(manual).length;
+    if (manualCount > 0) {
+      items.push({ type: "separator" });
+      if (laneKey in manual) {
+        items.push({ label: t("scope.range.reset"), onSelect: () => resetRange(laneKey) });
+      }
+      if (manualCount > 1) {
+        items.push({ label: t("scope.range.resetAll"), onSelect: () => resetRange(null) });
+      }
+    }
+    openContextMenu(items, at);
   };
 
   const updateCursor = (x: number, y: number) => {
     if (!(plotWidth > 0) || !(plotHeight > 0)) return;
-    if (props.boxZoom() || displayRange() !== null) {
+    hoveredFrame.set(frameAt(x, y)?.frame.id);
+    if (props.pinMode() || props.boxZoom() || displayRange() !== null) {
       cursorFrac.set(null);
       hoverHit.set(null);
       return;
@@ -375,6 +437,8 @@ export function ScopeChart(props: ScopeChartProps) {
     });
     const hit = hitTestAt(x, y);
     hoverHit.set(hit?.kind ?? null);
+    activeGuide.set(hit?.id ?? null);
+    if (hit) cursorFrac.set(null);
   };
 
   const zoomAt = (fraction: number, factor: number) => {
@@ -477,162 +541,468 @@ export function ScopeChart(props: ScopeChartProps) {
     return area.y1 - ((clamped - clampTop) / area.traceHeight) * (area.y1 - area.y0);
   };
 
-  const addCursorLine = (mode: "x" | "y", x: number, y: number) => {
-    if (!(plotWidth > 0) || !(plotHeight > 0)) return;
+  const guides = signal<GuideState>(emptyGuides());
+  const panel = signal<GuidePanelMode | null>(null);
+  const globalGuides = computed(() => inFrame(guides()));
+  const editingFrame = signal<number | undefined>(undefined);
+  const hoveredFrame = signal<number | undefined>(undefined);
+  const selection = signal(new Set<number>());
+  const missedSelection = signal(false);
+  const renameFrame = signal<number | null>(null);
+  const pinHint = () => {
+    if (!props.pinMode()) return null;
+    if (!selection().size) return missedSelection() || boxSelection() ? t("frame.empty") : t("frame.hint");
+    const items = globalGuides();
+    const paired = new Set(items.dimensions.flatMap(d => [d.a, d.b]));
+    return t("frame.count", { count: [...selection()].filter(id => !paired.has(id)).length });
+  };
+  const frameRects = () => {
+    const [start, end] = displayRange() ?? currentRange();
+    const x = (time: number) => (time - start) * plotWidth / (end - start);
+    const project = (a: Dimension["anchor"]) => {
+      const area = channelArea(a.channel);
+      if (!area) return null;
+      return Math.min(area.top + area.height, Math.max(area.top, voltToY(a.channel, a.value, plotHeight)));
+    };
+    return guides().frames.flatMap(frame => {
+      if (frame.hidden) return [];
+      const top = project(frame.top);
+      const bottom = project(frame.bottom);
+      if (top === null || bottom === null) return [];
+      return [{ frame, rect: normalizedBox({ x0: x(frame.start), x1: x(frame.end), y0: top, y1: bottom }) }];
+    });
+  };
+  const frameAt = (x: number, y: number) => frameRects().reverse().find(f => contains(f.rect, x, y));
+  const editBounds = () => frameRects().find(f => f.frame.id === editingFrame())?.rect;
+  // Unlike a voltage guide, a frame edge can fall inside a lane's padding.
+  const edgeAnchor = (y: number) => {
+    const point = anchorAtY(y);
+    if (!point) return null;
+    const area = channelArea(point.channel);
+    if (!area) return null;
+    return { channel: point.channel, value: area.y1 - (y - area.top - area.padY) / area.traceHeight * (area.y1 - area.y0) };
+  };
+  effect(() => keymap.bind("f", () => {
+    if (drag) return;
+    props.boxZoom.set(false);
+    props.pinMode.set(!props.pinMode());
+  }, { when: "notEditing" }));
+  effect(() => {
+    if (!props.pinMode() && editingFrame() === undefined) return;
+    return keymap.bind("escape", () => {
+      if (drag) finishDrag(false);
+      props.pinMode.set(false);
+      editingFrame.set(undefined);
+    }, { when: "notEditing" });
+  });
+  effect(() => {
+    if (props.pinMode() || props.boxZoom()) {
+      editingFrame.set(undefined);
+      if (props.pinMode()) {
+        missedSelection.set(false);
+        panel.set(null);
+        pairCursor.set(null);
+        cursorFrac.set(null);
+        activeGuide.set(null);
+      }
+    }
+  });
+  const activeGuide = signal<number | null>(null);
+  // While pairing, the plot shows a live rubber band from the source guide to
+  // the cursor with the running Δ readout (two-click measure pattern).
+  const pairCursor = signal<{ x: number; y: number; targetId: number | null } | null>(null);
+  const pairingSource = computed(() => {
+    const mode = panel();
+    if (mode?.kind !== "pair") return null;
+    return guides().lines.find(line => line.id === mode.id) ?? null;
+  });
+  const setPairTarget = (x: number, y: number) => {
+    if (!(plotWidth > 0)) return;
+    const source = pairingSource();
+    if (!source) return;
+    const px = Math.min(plotWidth, Math.max(0, x));
+    const py = Math.min(plotHeight, Math.max(0, y));
+    const hit = hitTestAt(x, y);
+    const target = hit ? guides().lines.find(l => l.id === hit.id && l.axis === source.axis && l.id !== source.id) : undefined;
+    pairCursor.set({ x: px, y: py, targetId: target?.id ?? null });
+  };
+  /** Completes pairing at a plot point: a same-axis guide commits the
+   * measurement; an empty spot creates a new guide and measures to it. */
+  const finishPairingAt = (e: GestureResponderEvent): boolean => {
+    const source = pairingSource();
+    if (!source) return false;
+    pairCursor.set(null);
+    if (!(plotWidth > 0) || !(plotHeight > 0)) return true;
+    const x = Math.min(plotWidth, Math.max(0, e.locationX));
+    const y = Math.min(plotHeight, Math.max(0, e.locationY));
+    const hit = hitTestAt(e.locationX, e.locationY);
+    const target = hit ? guides().lines.find(l => l.id === hit.id && l.axis === source.axis && l.id !== source.id) : undefined;
+    if (target) {
+      addDimension(source, target);
+      return true;
+    }
+    if (hit && hit.id === source.id) {
+      // Clicking the source again cancels the pairing.
+      panel.set({ kind: "list" });
+      return true;
+    }
+    const state = guides();
+    const point = source.axis === "x" ? { value: xToTime(x, plotWidth), channel: -1 } : anchorAtY(y);
+    if (!point) {
+      panel.set({ kind: "list" });
+      return true;
+    }
+    const line: Guide = { id: state.nextId, axis: source.axis, label: nextLabel(state.lines, source.axis), ...point };
+    commit({ ...state, nextId: line.id + 1, lines: [...state.lines, line] });
+    addDimension(source, line);
+    if (line.axis === "x") snapX(line.id, line.value, false);
+    return true;
+  };
+  let regions: GuideRegion[] = [];
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  const storageKey = guideStorageKey(props.path);
+  let touched = false;
+  void Storage.getItem(storageKey).then(raw => {
+    if (!touched) guides.set(parseGuides(raw));
+  }).catch(() => {});
+
+  const commit = (next: GuideState, persist = true) => {
+    touched = true;
+    guides.set(next);
+    if (persist) void Storage.setItem(storageKey, JSON.stringify(next)).catch(() => {});
+  };
+  const updateFrame = (id: number, patch: Partial<GuideFrame>, persist = true) => {
+    const state = guides();
+    commit({ ...state, frames: state.frames.map(f => f.id === id ? { ...f, ...patch } : f) }, persist);
+    if (patch.hidden && editingFrame() === id) editingFrame.set(undefined);
+  };
+  const release = (id: number, deleting = false) => {
+    editingFrame.set(undefined);
+    hoveredFrame.set(undefined);
+    panel.set(null);
+    commit(releaseFrame(guides(), id, deleting));
+  };
+  const jumpFrame = (frame: GuideFrame) => {
     const m = meta();
     if (!m) return;
-    const [x0, x1] = currentRange();
-    const span = x1 - x0;
-    if (!(span > 0)) return;
-    const fx = Math.min(1, Math.max(0, x / plotWidth));
-    const fy = Math.min(1, Math.max(0, y / plotHeight));
-    const time = x0 + fx * span;
-    const prev = props.measurement();
-    let maxSeq = 0;
-    for (const existing of prev.lines) {
-      if (existing.mode !== mode) continue;
-      const seq = Number(existing.label.slice(1));
-      if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+    if (frame.hidden) updateFrame(frame.id, { hidden: false });
+    cancelViewAnimation();
+    const pad = (frame.end - frame.start) * 0.15;
+    props.view.set(clampView(frame.start - pad, frame.end + pad, m.span, m.step));
+    const area = channelArea(frame.top.channel);
+    if (area) scrollRef?.scrollTo({ y: area.top, animated: false });
+  };
+  const fixBox = (box: BoxRect) => {
+    const selected = frameSelection(guides(), regions, box);
+    // A staggered free label can sit a few pixels beyond its guide.
+    for (const line of guides().lines) {
+      if (!selected.has(line.id)) continue;
+      if (line.axis === "x") {
+        const x = timeToX(line.value, plotWidth);
+        box.x0 = Math.min(box.x0, x);
+        box.x1 = Math.max(box.x1, x);
+      } else {
+        const y = voltToY(line.channel, line.value, plotHeight);
+        box.y0 = Math.min(box.y0, y);
+        box.y1 = Math.max(box.y1, y);
+      }
     }
-    const label = `${mode.toUpperCase()}${maxSeq + 1}`;
-    let line: CursorLine;
-    if (mode === "x") {
-      line = { id: prev.nextId, label, mode, time, channel: -1, value: 0 };
-    } else {
-      const lane = laneAtY(y);
-      const laneChannels = lane >= 0 ? lanes()[lane] : undefined;
-      if (!laneChannels || !laneChannels.length) return;
-      const channel = laneChannels[0];
-      const value = yToVolt(channel, y, plotHeight);
-      if (!Number.isFinite(value)) return;
-      line = { id: prev.nextId, label, mode, time, channel, value };
+    const top = edgeAnchor(box.y0);
+    const bottom = edgeAnchor(box.y1);
+    if (!selected.size || !top || !bottom || box.x1 - box.x0 < 12 || box.y1 - box.y0 < 12) {
+      missedSelection.set(true);
+      return;
     }
-    const hasMode = prev.lines.some((l) => l.mode === mode);
-    const clampPos = (v: number) => Math.min(0.9, Math.max(0.1, v));
-    props.measurement.set({
-      lines: [...prev.lines, line],
-      nextId: prev.nextId + 1,
-      arrowX: mode === "y" && !hasMode ? clampPos(fx) : prev.arrowX,
-      arrowY: mode === "x" && !hasMode ? clampPos(fy) : prev.arrowY,
-      arrowTime: mode === "y" && !hasMode ? time : prev.arrowTime,
-      arrowAnchor: mode === "x" && !hasMode ? anchorAtY(y) : prev.arrowAnchor,
-    });
+    let index = 1;
+    while (guides().frames.some(f => f.name === t("frame.name", { index }))) index++;
+    commit(pinGuides(guides(), selected, {
+      name: t("frame.name", { index }), top, bottom,
+      start: xToTime(box.x0, plotWidth), end: xToTime(box.x1, plotWidth),
+    }));
+    props.pinMode.set(false);
+    activeGuide.set(null);
+  };
+  const replaceLine = (line: Guide, persist = true) => {
+    const state = guides();
+    commit({ ...state, lines: state.lines.map(l => l.id === line.id ? line : l) }, persist);
+  };
+  const replaceDimension = (item: Dimension, persist = true) => {
+    const state = guides();
+    commit({ ...state, dimensions: state.dimensions.map(d => d.id === item.id ? item : d) }, persist);
+  };
+  const removeItem = (id: number) => {
+    commit(removeGuideItem(guides(), id));
+    const mode = panel();
+    if (mode && mode.kind !== "list" && mode.id === id) panel.set({ kind: "list" });
+  };
+  const guideY = (channel: number, value: number) => {
+    const area = channelArea(channel);
+    if (!area) return null;
+    const y = voltToY(channel, value, plotHeight);
+    return y >= area.top && y <= area.top + area.height ? y : null;
   };
 
-  const removeCursorLine = (id: number) => {
-    const state = props.measurement();
-    props.measurement.set({ ...state, lines: state.lines.filter((line) => line.id !== id) });
+  // One query at a time per X guide. A slow web response must never overwrite
+  // a later drag, resurrect a deleted guide, or change another line's name.
+  // Guides follow the hand exactly. Snapping is magnetic only: a crossing
+  // (or, with Alt, a sample) pulls the line in when it sits within reach of
+  // the pointer; anywhere else the guide parks exactly where dropped.
+  const SNAP_RADIUS_PX = 22;
+  type SnapJob = { frame?: number; time: number; range: [number, number]; samplesOnly: boolean; radius: number };
+  const pending = new Map<number, SnapJob>();
+  const busy = new Set<number>();
+  let disposed = false;
+  effect(() => () => {
+    disposed = true;
+    pending.clear();
+    if (flashTimer !== undefined) clearTimeout(flashTimer);
+  });
+  const runSnaps = async (id: number) => {
+    if (busy.has(id)) return;
+    busy.add(id);
+    try {
+      while (pending.has(id)) {
+        const job = pending.get(id)!;
+        pending.delete(id);
+        const targets: number[] = [];
+        const levels: Guide[] = [];
+        if (!job.samplesOnly) {
+          for (const line of guides().lines) {
+            if (line.frame !== job.frame || line.axis !== "y" || guideY(line.channel, line.value) === null) continue;
+            for (const channel of lanes()[channelLanes()[line.channel]] ?? []) {
+              targets.push(channel, line.value);
+              levels.push(line);
+            }
+          }
+        }
+        const [value, index] = await snapGuide(job.time, job.range, targets).catch(() => []);
+        if (disposed) return;
+        const line = guides().lines.find(l => l.id === id);
+        if (!line || line.frame !== job.frame || pending.has(id) || line.value !== job.time || !Number.isFinite(value)) continue;
+        // Out of reach: keep the free, hand-set position.
+        if (Math.abs(value - job.time) > job.radius) continue;
+        if (line.frame !== undefined) {
+          const f = guides().frames.find(item => item.id === line.frame);
+          if (!f || editingFrame() !== f.id || value < f.start || value > f.end) continue;
+        }
+        const target = levels[index];
+        if (target && !guides().lines.some(l => l.id === target.id && l.frame === job.frame && l.value === target.value)) {
+          pending.set(id, job);
+          continue;
+        }
+        const crossing = target ? { guide: target.id, voltage: target.value } : undefined;
+        replaceLine({ ...line, value, crossing }, drag?.kind !== "xLine" || drag.id !== id);
+      }
+    } finally {
+      busy.delete(id);
+    }
+  };
+  const snapX = (id: number, time: number, samplesOnly: boolean) => {
+    const [x0, x1] = currentRange();
+    pending.set(id, {
+      frame: guides().lines.find(l => l.id === id)?.frame, time,
+      range: [x0, x1],
+      samplesOnly,
+      radius: ((x1 - x0) * SNAP_RADIUS_PX) / Math.max(1, plotWidth),
+    });
+    void runSnaps(id);
+  };
+  const addGuide = (axis: Guide["axis"], x: number, y: number) => {
+    if (!meta() || !(plotWidth > 0) || !(plotHeight > 0)) return;
+    const state = guides();
+    const point = axis === "x" ? { value: xToTime(x, plotWidth), channel: -1 } : anchorAtY(y);
+    if (!point) return;
+    const line: Guide = { id: state.nextId, axis, label: nextLabel(state.lines, axis), ...point };
+    commit({ ...state, nextId: line.id + 1, lines: [...state.lines, line] });
+    if (axis === "x") snapX(line.id, line.value, false);
   };
 
-  const openMeasureMenu = (x: number, y: number, at: { x: number; y: number }) => {
-    const state = props.measurement();
-    const [x0, x1] = currentRange();
-    const span = x1 - x0;
-    const time = span > 0 && plotWidth > 0 ? xToTime(x, plotWidth) : 0;
-    const labelFy = plotHeight > 0 ? Math.max(0, Math.min(1, y / plotHeight)) : null;
-    const annotationHit = hitTestAnnotation({
-      x,
-      y,
-      plotWidth,
-      plotHeight,
-      state: props.annotations(),
-      x0,
-      x1,
-      voltToY: (channel, value) => {
-        const lane = channelLanes()[channel] ?? -1;
-        return lane >= 0 ? voltToY(channel, value, plotHeight) : NaN;
-      },
-    });
-    const items: MenuItem[] = [
-      { label: t("scope.menu.addX"), onSelect: () => addCursorLine("x", x, y) },
-      { label: t("scope.menu.addY"), onSelect: () => addCursorLine("y", x, y) },
-      { type: "separator" },
-      {
-        label: t(ANNOTATION_SHAPE_META.text.menuKey),
-        onSelect: () => props.onAddAnnotation(time, null, labelFy, anchorAtY(y)),
-      },
-      ...DRAW_TOOL_SHAPES.map((shape) => ({
-        label: t(ANNOTATION_SHAPE_META[shape].menuKey),
-        onSelect: () => props.annotationTool.set(shape),
-      })),
-      { type: "separator" },
-    ];
-    if (annotationHit) {
-      const name = annotationHit.text || annotationShapeLabel(annotationHit.shape);
+  const addDimension = (a: Guide, b: Guide) => {
+    if (a.frame !== b.frame || a.axis !== b.axis || a.id === b.id) return;
+    const state = guides();
+    const mode = panel();
+    const pairPosition = mode?.kind === "pair" ? mode.at : undefined;
+    const horizontal = a.axis === "x";
+    const count = globalGuides().dimensions.filter(d => (d.anchor.channel >= 0) === horizontal).length;
+    const fraction = horizontal ? 0.19 + 0.09 * (count % 8) : 0.74 - 0.09 * (count % 8);
+    const anchor = horizontal
+      ? anchorAtY(pairPosition?.y ?? plotHeight * fraction)
+      : { channel: -1, value: xToTime(pairPosition?.x ?? plotWidth * fraction, plotWidth) };
+    if (!anchor) return;
+    const d: Dimension = { id: state.nextId, a: a.id, b: b.id, auto: true, anchor };
+    commit({ ...state, nextId: d.id + 1, dimensions: [...state.dimensions, d] });
+    panel.set({ kind: "list" });
+  };
+  const setDimensionOrder = (id: number, order: "auto" | "reverse" | "fix") => {
+    const state = guides();
+    const item = state.dimensions.find(d => d.id === id);
+    if (!item) return;
+    const [a, b] = operands(state.lines, item);
+    const reverse = order === "reverse";
+    replaceDimension({ ...item, auto: order === "auto", a: reverse ? b.id : a.id, b: reverse ? a.id : b.id });
+  };
+  // Panel name clicks: briefly highlight the target so it is easy to find,
+  // and for time-axis items move the view too. The readable window matches
+  // trigger jumps (10% of the capture) so repeated clicks stay put.
+  const flashGuide = (id: number) => {
+    activeGuide.set(id);
+    if (flashTimer !== undefined) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashTimer = undefined;
+      if (activeGuide() === id) activeGuide.set(null);
+    }, 1400);
+  };
+  const jumpToGuide = (line: Guide) => {
+    flashGuide(line.id);
+    const m = meta();
+    if (line.axis !== "x" || !m || !(m.span > 0)) return;
+    cancelViewAnimation();
+    const span = Math.min(m.span, Math.max(m.step * 10, m.span * 0.1));
+    props.view.set(clampView(line.value - span / 2, line.value + span / 2, m.span, m.step));
+  };
+  const jumpToDimension = (d: Dimension) => {
+    flashGuide(d.id);
+    const m = meta();
+    if (!m || !(m.span > 0)) return;
+    const [a, b] = operands(guides().lines, d);
+    if (a.axis !== "x") return;
+    cancelViewAnimation();
+    const lo = Math.min(a.value, b.value);
+    const hi = Math.max(a.value, b.value);
+    const span = Math.min(m.span, Math.max(m.step * 10, (hi - lo) * 3, m.span * 0.02));
+    const center = (lo + hi) / 2;
+    props.view.set(clampView(center - span / 2, center + span / 2, m.span, m.step));
+  };
+  const hitTestAt = (x: number, y: number) => {
+    const bounds = editBounds();
+    if (editingFrame() !== undefined && (!bounds || !contains(bounds, x, y))) return null;
+    const hit = guideHit(regions, x, y);
+    if (!hit) return null;
+    const state = guides();
+    const id = state.dimensions.find(d => d.id === hit.id)?.a ?? hit.id;
+    return state.lines.find(l => l.id === id)?.frame === editingFrame() ? hit : null;
+  };
+  const openGuideMenu = (x: number, y: number, at: { x: number; y: number }) => {
+    if (props.pinMode()) {
+      if (drag?.kind === "box") finishDrag(false);
+      props.pinMode.set(false);
+      return;
+    }
+    // Right-click while pairing cancels the pending measurement.
+    if (pairingSource()) {
+      panel.set({ kind: "list" });
+      pairCursor.set(null);
+      return;
+    }
+    const state = guides();
+    const hit = hitTestAt(x, y);
+    const line = state.lines.find(l => l.id === hit?.id);
+    const d = state.dimensions.find(item => item.id === hit?.id);
+    const items: MenuItem[] = [];
+    const frame = frameAt(x, y)?.frame;
+    if (frame) {
+      const editing = editingFrame() === frame.id;
       items.push(
-        { label: t("scope.menu.editAnnotation", { name }), onSelect: () => props.onEditAnnotation(annotationHit.id) },
-        { label: t("scope.menu.deleteAnnotation", { name }), onSelect: () => props.onDeleteAnnotation(annotationHit.id) },
+        { label: editing ? t("frame.done") : t("frame.edit"), onSelect: () => {
+          panel.set(null);
+          editingFrame.set(editing ? undefined : frame.id);
+        } },
+        { label: t("frame.rename"), onSelect: () => {
+          editingFrame.set(undefined);
+          renameFrame.set(frame.id);
+          panel.set({ kind: "list" });
+        } },
+        { label: frame.borderless ? t("frame.showBorder") : t("frame.hideBorder"),
+          onSelect: () => updateFrame(frame.id, { borderless: !frame.borderless }) },
+        { label: t("frame.hide"), onSelect: () => updateFrame(frame.id, { hidden: true }) },
+        { label: t("frame.release"), onSelect: () => release(frame.id) },
+        { label: t("frame.delete"), onSelect: () => release(frame.id, true) },
         { type: "separator" },
       );
     }
-    const annotationItems = props.annotations().items;
-    items.push({
-      label: t("scope.menu.annotationList", { count: annotationItems.length }),
-      onSelect: () => props.annotationsOpen.set(!props.annotationsOpen()),
-    });
-    if (annotationItems.length > 0) {
-      const latest = annotationItems.reduce((a, b) => (b.id > a.id ? b : a));
-      items.push(
-        { label: t("scope.menu.undoAnnotation"), onSelect: () => props.onDeleteAnnotation(latest.id) },
-        { label: t("scope.menu.clearAnnotations"), onSelect: () => props.onClearAnnotations() },
-      );
+    const frameItemCount = items.length;
+    if (line && line.frame === undefined) {
+      items.push({ label: t("guide.edit", { name: line.label }), onSelect: () => panel.set({ kind: "edit", id: line.id }) });
+      // The plot completes pairing: click another guide, or click empty space
+      // to create the second guide there, so a single line is enough to start.
+      items.push({ label: t("guide.pair"), onSelect: () => {
+        panel.set({ kind: "pair", id: line.id, at: { x, y } });
+      } });
+      items.push({ label: t("guide.delete", { name: line.label }), onSelect: () => removeItem(line.id) });
+    } else if (d && editingFrame() === undefined) {
+      const [a, b] = operands(state.lines, d);
+      if (d.auto) items.push({ label: t("guide.fix", { a: a.label, b: b.label }), onSelect: () => setDimensionOrder(d.id, "fix") });
+      items.push({ label: t("guide.swap", { a: b.label, b: a.label }), onSelect: () => setDimensionOrder(d.id, "reverse") });
+      if (!d.auto) items.push({ label: t("guide.restore"), onSelect: () => setDimensionOrder(d.id, "auto") });
+      items.push({ label: t("guide.deleteDimension"), onSelect: () => removeItem(d.id) });
     }
-    if (state.lines.length > 0) {
-      items.push({ type: "separator" });
-      for (const line of state.lines) {
-        items.push({ label: t("scope.menu.deleteCursor", { label: line.label }), onSelect: () => removeCursorLine(line.id) });
-      }
-    }
+    if (items.length > frameItemCount) items.push({ type: "separator" });
     items.push(
+      { label: t("scope.menu.addX"), onSelect: () => { editingFrame.set(undefined); addGuide("x", x, y); } },
+      { label: t("scope.menu.addY"), onSelect: () => { editingFrame.set(undefined); addGuide("y", x, y); } },
       { type: "separator" },
-      { label: t("scope.menu.clearMarkers"), onSelect: () => props.measurement.set(emptyMeasureState()) },
+      { label: t("frame.start"), onSelect: () => { props.boxZoom.set(false); props.pinMode.set(true); } },
+      { label: t("guide.list"), onSelect: () => { editingFrame.set(undefined); panel.set({ kind: "list" }); } },
     );
+    if (globalGuides().lines.length) items.push({ label: state.frames.length ? t("frame.clear") : t("guide.clear"), onSelect: () => {
+      panel.set(null);
+      const keep = state.lines.filter(l => l.frame !== undefined);
+      const ids = new Set(keep.map(l => l.id));
+      commit({ ...state, lines: keep, dimensions: state.dimensions.filter(d => ids.has(d.a)) });
+    } });
     openContextMenu(items, at);
   };
 
-  const hitTestAt = (x: number, y: number): PlotHit | null => {
-    if (!meta()) return null;
-    return hitTestMeasurement({
-      x,
-      y,
-      plotWidth,
-      plotHeight,
-      state: props.measurement(),
-      laneOf: channelLanes(),
-      timeToX,
-      voltToY,
-    });
-  };
-
+  let lastClick: { id: number; x: number; y: number; time: number } | undefined;
   const onGrant = (e: GestureResponderEvent) => {
     cancelViewAnimation();
-    const tool = props.annotationTool();
-    if (tool) {
+    if (finishPairingAt(e)) return;
+    if (props.pinMode() || props.boxZoom() || e.modifiers?.shift === true) {
       if (!(plotWidth > 0) || !(plotHeight > 0)) return false;
       const x = Math.min(plotWidth, Math.max(0, e.locationX));
       const y = Math.min(plotHeight, Math.max(0, e.locationY));
-      const point = { x, y };
-      drag = { kind: "shape", tool, startX: x, startY: y, points: [point] };
-      plotGesture.set("shape");
-      shapePreview.set({ tool, x0: x, y0: y, x1: x, y1: y, points: [point] });
-      cursorFrac.set(null);
-      hoverHit.set(null);
-      return true;
-    }
-    if (props.boxZoom() || e.modifiers?.shift === true) {
-      if (!(plotWidth > 0) || !(plotHeight > 0)) return false;
-      const x = Math.min(plotWidth, Math.max(0, e.locationX));
-      const y = Math.min(plotHeight, Math.max(0, e.locationY));
-      drag = { kind: "box", startX: x, startY: y };
+      drag = { kind: "box", startX: x, startY: y, pin: props.pinMode() };
       plotGesture.set("box");
       boxSelection.set({ x0: x, y0: y, x1: x, y1: y });
       cursorFrac.set(null);
       hoverHit.set(null);
       return true;
     }
-    const hit = hitTestAt(e.locationX, e.locationY);
+    const px = e.locationX;
+    const py = e.locationY;
+    const current = frameRects().find(f => f.frame.id === editingFrame());
+    if (current) {
+      const { frame, rect } = current;
+      const left = Math.abs(px - rect.x0) <= 7;
+      const upper = Math.abs(py - rect.y0) <= 7;
+      if ((left || Math.abs(px - rect.x1) <= 7) && (upper || Math.abs(py - rect.y1) <= 7)) {
+        drag = { kind: "resize", frame, left, upper };
+        plotGesture.set("box");
+        return true;
+      }
+    }
+    if (!current || !contains(current.rect, px, py)) {
+      editingFrame.set(undefined);
+      const frame = frameAt(px, py)?.frame;
+      if (frame && lastClick?.id === frame.id && Date.now() - lastClick.time < 420 &&
+          Math.hypot(px - lastClick.x, py - lastClick.y) < 5) {
+        lastClick = undefined;
+        panel.set(null);
+        editingFrame.set(frame.id);
+        return true;
+      }
+      lastClick = frame ? { id: frame.id, x: px, y: py, time: Date.now() } : undefined;
+    }
+    const hit = hitTestAt(px, py);
     if (hit) {
-      drag = { ...hit, startX: e.locationX, range: currentRange() };
+      const line = guides().lines.find(l => l.id === hit.id);
+      const d = guides().dimensions.find(item => item.id === hit.id);
+      const point = line ?? d?.anchor;
+      if (!point) return false;
+      const dx = point.channel < 0 ? timeToX(point.value, plotWidth) - e.locationX : 0;
+      const dy = point.channel >= 0 ? voltToY(point.channel, point.value, plotHeight) - e.locationY : 0;
+      drag = { ...hit, dx, dy, samplesOnly: !!e.modifiers?.alt };
+      activeGuide.set(hit.id);
       plotGesture.set(hit.kind);
     } else {
       drag = {
@@ -652,26 +1022,34 @@ export function ScopeChart(props: ScopeChartProps) {
   };
 
   const onMove = (e: GestureResponderEvent) => {
-    const d = drag;
-    if (!d || !(plotWidth > 0)) return;
-    if (d.kind === "shape") {
-      const x = Math.min(plotWidth, Math.max(0, e.locationX));
-      const y = Math.min(plotHeight, Math.max(0, e.locationY));
-      if (d.tool === "pen") {
-        const last = d.points[d.points.length - 1];
-        if ((!last || Math.hypot(x - last.x, y - last.y) >= 2) && d.points.length < 500) {
-          d.points.push({ x, y });
-        }
-        shapePreview.set({ tool: d.tool, x0: d.startX, y0: d.startY, x1: x, y1: y, points: d.points.slice() });
-      } else {
-        shapePreview.set({ tool: d.tool, x0: d.startX, y0: d.startY, x1: x, y1: y, points: [] });
-      }
+    if (pairingSource()) {
+      setPairTarget(e.locationX, e.locationY);
       return;
     }
+    const d = drag;
+    if (!d || !(plotWidth > 0)) return;
     if (d.kind === "box") {
       const x = Math.min(plotWidth, Math.max(0, e.locationX));
       const y = Math.min(plotHeight, Math.max(0, e.locationY));
-      boxSelection.set({ x0: d.startX, y0: d.startY, x1: x, y1: y });
+      const box = { x0: d.startX, y0: d.startY, x1: x, y1: y };
+      boxSelection.set(box);
+      if (d.pin) selection.set(frameSelection(guides(), regions, normalizedBox(box)));
+      return;
+    }
+    if (d.kind === "resize") {
+      const rect = editBounds();
+      if (!rect) return;
+      const members = inFrame(guides(), d.frame.id);
+      const points = [...members.lines, ...members.dimensions.map(item => item.anchor)];
+      const xs = points.filter(p => p.channel < 0).map(p => timeToX(p.value, plotWidth));
+      const ys = points.filter(p => p.channel >= 0).map(p => voltToY(p.channel, p.value, plotHeight));
+      const x = d.left ? Math.min(e.locationX, rect.x1 - 28, ...xs) : Math.max(e.locationX, rect.x0 + 28, ...xs);
+      const y = d.upper ? Math.min(e.locationY, rect.y1 - 28, ...ys) : Math.max(e.locationY, rect.y0 + 28, ...ys);
+      const anchor = edgeAnchor(Math.max(0, Math.min(plotHeight, y)));
+      if (anchor) updateFrame(d.frame.id, {
+        [d.left ? "start" : "end"]: xToTime(x, plotWidth),
+        [d.upper ? "top" : "bottom"]: anchor,
+      }, false);
       return;
     }
     if (d.kind === "pan") {
@@ -679,44 +1057,29 @@ export function ScopeChart(props: ScopeChartProps) {
       d.lastY = e.locationY;
       const dx = e.locationX - d.startX;
       if (Math.abs(dx) > 3) {
+        lastClick = undefined;
         const span = d.range[1] - d.range[0];
         const delta = -(dx / plotWidth) * span;
         setViewRange(d.range[0] + delta, d.range[1] + delta);
       }
       return;
     }
-    const meas = props.measurement();
-    if (d.kind === "xArrow") {
-      props.measurement.set({
-        ...meas,
-        arrowY: Math.min(0.98, Math.max(0.02, e.locationY / plotHeight)),
-        arrowAnchor: anchorAtY(e.locationY),
-      });
+    const state = guides();
+    const bounds = editBounds();
+    const x = Math.max(bounds?.x0 ?? 0, Math.min(bounds?.x1 ?? plotWidth, e.locationX + d.dx));
+    const y = Math.max(bounds?.y0 ?? 0, Math.min(bounds?.y1 ?? plotHeight, e.locationY + d.dy));
+    const arrow = state.dimensions.find(item => item.id === d.id);
+    if (arrow) {
+      const anchor = d.kind === "xArrow" ? anchorAtY(y) : { channel: -1, value: xToTime(x, plotWidth) };
+      if (anchor) replaceDimension({ ...arrow, anchor }, false);
       return;
     }
-    if (d.kind === "yArrow") {
-      props.measurement.set({
-        ...meas,
-        arrowX: Math.min(0.98, Math.max(0.02, e.locationX / plotWidth)),
-        arrowTime: xToTime(e.locationX, plotWidth),
-      });
-      return;
-    }
-    if (!("lineId" in d)) return;
-    const index = meas.lines.findIndex((line) => line.id === d.lineId);
-    if (index < 0) return;
-    const line = meas.lines[index];
-    let updated: CursorLine;
-    if (d.kind === "xLine") {
-      updated = { ...line, time: xToTime(e.locationX, plotWidth) };
-    } else {
-      const value = yToVolt(line.channel, e.locationY, plotHeight);
-      if (!Number.isFinite(value)) return;
-      updated = { ...line, value };
-    }
-    const lines = meas.lines.slice();
-    lines[index] = updated;
-    props.measurement.set({ ...meas, lines });
+    const line = state.lines.find(l => l.id === d.id);
+    if (!line) return;
+    const value = line.axis === "x" ? xToTime(x, plotWidth) : yToVolt(line.channel, y, plotHeight);
+    if (!Number.isFinite(value)) return;
+    replaceLine({ ...line, value, crossing: undefined }, false);
+    if (line.axis === "x") snapX(line.id, value, d.samplesOnly);
   };
 
   const finishDrag = (applyBox: boolean) => {
@@ -727,98 +1090,19 @@ export function ScopeChart(props: ScopeChartProps) {
       updateCursor(d.lastX, d.lastY);
       return;
     }
-    if (d?.kind === "shape") {
-      const preview = shapePreview();
-      shapePreview.set(null);
-      if (!applyBox || !preview || !(plotWidth > 0) || !(plotHeight > 0)) return;
-      const [x0, x1] = currentRange();
-      const span = x1 - x0;
-      if (!(span > 0)) return;
-      const toTime = (px: number) => x0 + (Math.max(0, Math.min(plotWidth, px)) / plotWidth) * span;
-      const toFy = (py: number) => Math.max(0, Math.min(1, py / plotHeight));
-      const left = Math.max(0, Math.min(plotWidth, Math.min(preview.x0, preview.x1)));
-      const right = Math.max(0, Math.min(plotWidth, Math.max(preview.x0, preview.x1)));
-      const top = Math.max(0, Math.min(plotHeight, Math.min(preview.y0, preview.y1)));
-      const bottom = Math.max(0, Math.min(plotHeight, Math.max(preview.y0, preview.y1)));
-      let draft: AnnotationShapeDraft | null = null;
-      if (d.tool === "range") {
-        if (right - left < 6) return;
-        const t1 = toTime(left);
-        const t2 = toTime(right);
-        draft = { shape: "range", time: Math.min(t1, t2), endTime: Math.max(t1, t2), box: null, points: null };
-      } else if (d.tool === "rect" || d.tool === "ellipse") {
-        if (right - left < 6 || bottom - top < 6) return;
-        const t1 = toTime(left);
-        const t2 = toTime(right);
-        const topAnchor = anchorAtY(top);
-        const bottomAnchor = anchorAtY(bottom);
-        draft = {
-          shape: d.tool,
-          time: Math.min(t1, t2),
-          endTime: Math.max(t1, t2),
-          box: {
-            y0: toFy(top),
-            y1: toFy(bottom),
-            ...(topAnchor ? { topAnchor } : {}),
-            ...(bottomAnchor ? { bottomAnchor } : {}),
-          },
-          points: null,
-        };
-      } else if (d.tool === "arrow") {
-        const ax = d.startX;
-        const ay = d.startY;
-        const bx = preview.x1;
-        const by = preview.y1;
-        if (Math.hypot(bx - ax, by - ay) < 8) return;
-        const t1 = toTime(ax);
-        const t2 = toTime(bx);
-        const minT = Math.min(t1, t2);
-        const maxT = Math.max(t1, t2);
-        const ayAnchor = anchorAtY(ay);
-        const byAnchor = anchorAtY(by);
-        draft = {
-          shape: "arrow",
-          time: minT,
-          endTime: maxT > minT ? maxT : null,
-          box: null,
-          points: [
-            { time: t1, fy: toFy(ay), ...(ayAnchor ? { anchor: ayAnchor } : {}) },
-            { time: t2, fy: toFy(by), ...(byAnchor ? { anchor: byAnchor } : {}) },
-          ],
-        };
-      } else {
-        const rawPoints = d.points.length > 1 ? d.points : d.points.concat({ x: preview.x1, y: preview.y1 });
-        const mapped = rawPoints.map((point) => {
-          const anchor = anchorAtY(point.y);
-          return {
-            time: toTime(point.x),
-            fy: toFy(point.y),
-            ...(anchor ? { anchor } : {}),
-          };
-        });
-        let minT = Infinity;
-        let maxT = -Infinity;
-        for (const point of mapped) {
-          if (point.time < minT) minT = point.time;
-          if (point.time > maxT) maxT = point.time;
-        }
-        if (!Number.isFinite(minT) || !Number.isFinite(maxT)) return;
-        draft = {
-          shape: "pen",
-          time: minT,
-          endTime: maxT > minT ? maxT : null,
-          box: null,
-          points: mapped,
-        };
-      }
-      if (!draft) return;
-      props.annotationTool.set(null);
-      props.onAddShapeAnnotation(draft);
+    if (d && d.kind !== "box") {
+      activeGuide.set(null);
+      commit(guides());
       return;
     }
     if (d?.kind !== "box") return;
     const box = boxSelection();
     boxSelection.set(null);
+    selection.set(new Set<number>());
+    if (d.pin) {
+      if (props.pinMode() && applyBox && box) fixBox(normalizedBox(box));
+      return;
+    }
     if (!applyBox || !box || !(plotWidth > 0)) return;
     const left = Math.min(box.x0, box.x1);
     const right = Math.max(box.x0, box.x1);
@@ -866,10 +1150,7 @@ export function ScopeChart(props: ScopeChartProps) {
     return store.valuesAt(center);
   });
 
-  const formatReadout = (channel: number) => {
-    const value = centerValues()[channel];
-    return Number.isFinite(value) ? value.toFixed(3) : "–";
-  };
+  const formatReadout = (channel: number) => voltageText(channel, centerValues()[channel]);
 
   const statsRequest = computed(() => {
     if (!props.showStats() && Window.get(AUTO_MEASURE_WINDOW_ID) === null) return null;
@@ -988,15 +1269,15 @@ export function ScopeChart(props: ScopeChartProps) {
   });
 
   const markerLabel = computed(() => {
-    if (!meta()) return "";
-    const [x0, x1] = currentRange();
-    return buildMarkerLabel(props.measurement(), channelLanes(), x0, x1);
-  });
-
-  const annotationLabel = computed(() => {
-    if (!meta()) return "";
-    const [x0, x1] = currentRange();
-    return buildAnnotationLabel(props.annotations(), x0, x1);
+    const state = guides();
+    const visible = new Set(state.frames.filter(f => !f.hidden).map(f => f.id));
+    const lines = state.lines.filter(l => l.frame === undefined || visible.has(l.frame));
+    const dimensions = state.dimensions.filter(d => lines.some(l => l.id === d.a));
+    return [
+      ...state.frames.filter(f => !f.hidden).map(f => f.name),
+      ...lines.map(line => guideText(line, voltageText)),
+      ...dimensions.map(d => dimensionText(lines, d)),
+    ].join(t("common.listSeparator"));
   });
 
   const triggerMarkerLabel = computed(() => {
@@ -1013,8 +1294,8 @@ export function ScopeChart(props: ScopeChartProps) {
       x1,
       hoverInfo(),
       markerLabel(),
-      annotationLabel(),
       channelCount(),
+      voltageText,
     );
     const marker = triggerMarkerLabel();
     return marker ? `${base}；${marker}` : base;
@@ -1152,12 +1433,10 @@ export function ScopeChart(props: ScopeChartProps) {
     const g = plotGesture();
     if (g === "pan") return "grabbing";
     if (g === "box") return "crosshair";
-    if (g === "shape") return "crosshair";
     if (g === "xLine") return "col-resize";
     if (g === "yLine") return "row-resize";
     if (g === "xArrow" || g === "yArrow") return "move";
-    if (props.annotationTool()) return "crosshair";
-    if (props.boxZoom()) return "crosshair";
+    if (props.pinMode() || props.boxZoom()) return "crosshair";
     const hit = hoverHit();
     if (hit === "xLine") return "col-resize";
     if (hit === "yLine") return "row-resize";
@@ -1190,7 +1469,12 @@ export function ScopeChart(props: ScopeChartProps) {
           viewportH.set(e.bounds.size.height);
         }}
       >
-        <Scroll style={{ flex: 1 }}>
+        <Scroll
+          ref={(node) => {
+            scrollRef = node;
+          }}
+          style={{ flex: 1 }}
+        >
           <View
             ref={(node) => {
               contentRef = node;
@@ -1398,6 +1682,25 @@ export function ScopeChart(props: ScopeChartProps) {
           <Each of={laneEntries()} key={(entry) => entry.channels.join(",")}>
             {(entry, laneIndex) => {
               const idx = () => laneIndex();
+              // The key is the lane's channels, so a range set by hand follows the lane when reordered.
+              const laneKey = entry().channels.join(",");
+              const isManual = () => laneKey in props.manualRanges();
+              const isEditing = (which: "min" | "max") => {
+                const edit = rangeEdit();
+                return edit !== null && edit.laneKey === laneKey && edit.which === which;
+              };
+              const labelFor = (which: "min" | "max") => {
+                const text = laneRangeText(idx(), which);
+                return isManual()
+                  ? t(which === "max" ? "scope.range.manualMax" : "scope.range.manualMin", { value: text })
+                  : t(which === "max" ? "scope.range.editMax" : "scope.range.editMin");
+              };
+              // While a value is being typed, the unit it is typed in stays put even if the lane's changes.
+              const unitSuffix = () => {
+                const edit = rangeEdit();
+                if (edit && edit.laneKey === laneKey) return edit.unit.suffix;
+                return (laneUnits()[idx()] ?? DEFAULT_VOLTAGE_UNIT).suffix;
+              };
               return (
                 <View
                   style={{
@@ -1409,20 +1712,36 @@ export function ScopeChart(props: ScopeChartProps) {
                     paddingBottom: 1,
                   }}
                 >
-                  <Text
+                  <LaneRangeLabel
                     testID={`y-max-${idx() + 1}`}
-                    class="text-muted-foreground"
-                    style={{ fontSize: 10, fontVariant: ["tabular-nums"], color: token("muted-foreground") }}
-                  >
-                    {laneRangeText(idx(), "max")}
-                  </Text>
-                  <Text
+                    value={() => laneRangeText(idx(), "max")}
+                    manual={isManual}
+                    editing={() => isEditing("max")}
+                    draft={rangeDraft}
+                    unit={unitSuffix}
+                    label={labelFor("max")}
+                    onStart={() => startRangeEdit(laneKey, "max")}
+                    onChange={(value) => rangeDraft.set(value)}
+                    onCommit={commitRangeEdit}
+                    onCancel={cancelRangeEdit}
+                    onFocus={onRangeEditorFocus}
+                    onContextMenu={(at) => openRangeMenu(laneKey, at)}
+                  />
+                  <LaneRangeLabel
                     testID={`y-min-${idx() + 1}`}
-                    class="text-muted-foreground"
-                    style={{ fontSize: 10, fontVariant: ["tabular-nums"], color: token("muted-foreground") }}
-                  >
-                    {laneRangeText(idx(), "min")}
-                  </Text>
+                    value={() => laneRangeText(idx(), "min")}
+                    manual={isManual}
+                    editing={() => isEditing("min")}
+                    draft={rangeDraft}
+                    unit={unitSuffix}
+                    label={labelFor("min")}
+                    onStart={() => startRangeEdit(laneKey, "min")}
+                    onChange={(value) => rangeDraft.set(value)}
+                    onCommit={commitRangeEdit}
+                    onCancel={cancelRangeEdit}
+                    onFocus={onRangeEditorFocus}
+                    onContextMenu={(at) => openRangeMenu(laneKey, at)}
+                  />
                 </View>
               );
             }}
@@ -1436,11 +1755,41 @@ export function ScopeChart(props: ScopeChartProps) {
           }}
         >
           <Canvas
-            style={{ ...FILL, pointerEvents: "none" }}
+            testID="scope-plot"
+            role="image"
+            accessibilityLabel={cursorLabel()}
+            style={{ ...FILL, cursor: plotCursor() }}
+            onWheel={(e) => handleWheel(e)}
+            onPinch={(e) => handlePinch(e.delta, e.position.x)}
+            onMouseMove={(e) => {
+              if (pairingSource()) {
+                setPairTarget(e.position.x, e.position.y);
+                return;
+              }
+              if (drag) return;
+              updateCursor(e.position.x, e.position.y);
+            }}
+            onMouseLeave={() => {
+              cursorFrac.set(null);
+              hoverHit.set(null);
+              pairCursor.set(null);
+              hoveredFrame.set(undefined);
+              if (!drag) activeGuide.set(null);
+            }}
+            onContextMenu={(e) => openGuideMenu(e.position.x, e.position.y, e.pagePosition)}
+            onStartShouldSetResponder={() => true}
+            onResponderTerminationRequest={() => false}
+            onResponderGrant={(e) => onGrant(e)}
+            onResponderMove={(e) => onMove(e)}
+            onResponderRelease={() => finishDrag(true)}
+            onResponderTerminate={() => finishDrag(false)}
             draw={(cx, { width, height }) => {
               plotWidth = width;
               plotHeight = height;
               if (!(width > 0) || !(height > 0) || !meta()) return;
+              // Traces go on the same canvas as the overlay: guide label
+              // halos are glyph-shaped strokes that can only erase pixels
+              // drawn earlier here, so the waves must be beneath them.
               drawWaveLanes(cx, width, height, {
                 theme,
                 meta,
@@ -1453,61 +1802,46 @@ export function ScopeChart(props: ScopeChartProps) {
                 interactive,
                 smooth: props.smooth,
               });
-            }}
-          />
-
-          <Canvas
-            testID="scope-plot"
-            role="image"
-            accessibilityLabel={cursorLabel()}
-            style={{ ...FILL, cursor: plotCursor() }}
-            onWheel={(e) => handleWheel(e)}
-            onPinch={(e) => handlePinch(e.delta, e.position.x)}
-            onMouseMove={(e) => {
-              if (drag) return;
-              updateCursor(e.position.x, e.position.y);
-            }}
-            onMouseLeave={() => {
-              cursorFrac.set(null);
-              hoverHit.set(null);
-            }}
-            onContextMenu={(e) => {
-              if (props.annotationTool()) {
-                props.annotationTool.set(null);
-                shapePreview.set(null);
-                drag = null;
-                plotGesture.set(null);
-                boxSelection.set(null);
-                return;
-              }
-              openMeasureMenu(e.position.x, e.position.y, e.pagePosition);
-            }}
-            onStartShouldSetResponder={() => true}
-            onResponderTerminationRequest={() => false}
-            onResponderGrant={(e) => onGrant(e)}
-            onResponderMove={(e) => onMove(e)}
-            onResponderRelease={() => finishDrag(true)}
-            onResponderTerminate={() => finishDrag(false)}
-            draw={(cx, { width, height }) => {
-              plotWidth = width;
-              plotHeight = height;
-              if (!(width > 0) || !(height > 0) || !meta()) return;
               drawScopeOverlay(cx, {
                 width,
                 height,
                 theme,
                 meta,
-                measurement: () => props.measurement(),
-                annotations: () => props.annotations(),
-                annotationPreview: () => shapePreview(),
+                guides,
+                guideY,
+                pinHint,
+                frameOverlay: () => ({
+                  frames: frameRects(), editing: editingFrame(), hovered: hoveredFrame(), selection: selection(),
+                }),
+                activeGuide: () => activeGuide() ?? pairCursor()?.targetId ?? null,
+                onGuideRegions: next => { regions = next; },
                 displayRange,
                 currentRange,
                 channelLanes,
                 voltToY,
+                voltageText,
                 sample: sampleChannel,
                 triggerMarker,
                 boxSelection,
                 hoverInfo,
+                pair: () => {
+                  const source = pairingSource();
+                  const cursor = pairCursor();
+                  if (!source || !cursor || !(plotWidth > 0) || !(plotHeight > 0)) return null;
+                  const cursorTime = xToTime(cursor.x, plotWidth);
+                  const readout = source.axis === "x"
+                    ? "Δt " + formatTimeAdaptive(Math.abs(cursorTime - source.value), 6)
+                    : "ΔV " + voltageText(source.channel, Math.abs(yToVolt(source.channel, cursor.y, plotHeight) - source.value));
+                  return {
+                    axis: source.axis,
+                    fromValue: source.value,
+                    fromChannel: source.channel,
+                    x: cursor.x,
+                    y: cursor.y,
+                    targetId: cursor.targetId,
+                    readout,
+                  };
+                },
               });
             }}
           />
@@ -1596,68 +1930,31 @@ export function ScopeChart(props: ScopeChartProps) {
         onReferenceChange={props.onReferenceChange}
       />
 
-      <If when={props.annotationsOpen()}>
-        <AnnotationPanel
-          annotations={props.annotations}
-          range={currentRange}
-          onJump={jumpToAnnotation}
-          onEdit={props.onEditAnnotation}
-          onDelete={props.onDeleteAnnotation}
-        />
-      </If>
-
-      <If when={props.annotationTool() !== null}>
-        <View
-          testID="annotation-tool-hint"
-          style={{
-            position: "absolute",
-            left: 10,
-            top: 10,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            paddingLeft: 10,
-            paddingRight: 7,
-            paddingTop: 5,
-            paddingBottom: 5,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: "rgba(59,130,246,0.35)",
-            backgroundColor: "rgba(59,130,246,0.14)",
-            zIndex: 11,
-          }}
-        >
-          <Text class="text-foreground" style={{ fontSize: 11, fontWeight: "600", color: token("foreground") }}>
-            {t(annotationDrawHint(props.annotationTool()))}
-          </Text>
-          <View
-            role="button"
-            testID="annotation-tool-cancel"
-            accessibilityLabel={t("scope.cancelToolLabel")}
-            onPress={() => {
-              props.annotationTool.set(null);
-              shapePreview.set(null);
-            }}
-            style={{
-              paddingLeft: 7,
-              paddingRight: 7,
-              paddingTop: 2,
-              paddingBottom: 2,
-              borderRadius: 5,
-              borderWidth: 1,
-              borderColor: "rgba(127,127,127,0.2)",
-              backgroundColor: "rgba(127,127,127,0.08)",
-              cursor: "pointer",
-            }}
-            hoverStyle={{ backgroundColor: "rgba(127,127,127,0.16)" }}
-            activeStyle={{ opacity: 0.72 }}
-          >
-            <Text class="text-foreground" style={{ fontSize: 10, fontWeight: "600", color: token("foreground") }}>
-              {t("common.cancel")}
-            </Text>
-          </View>
-        </View>
-      </If>
+      <GuidePanel
+        mode={panel}
+        state={globalGuides}
+        allGuides={guides}
+        renameFrame={renameFrame}
+        onUpdateFrame={updateFrame}
+        onReleaseFrame={release}
+        onJumpFrame={jumpFrame}
+        container={chartSize}
+        channels={channelCount}
+        theme={theme}
+        unit={channel => laneUnits()[channelLanes()[channel]] ?? DEFAULT_VOLTAGE_UNIT}
+        voltage={voltageText}
+        onEdit={line => {
+          replaceLine(line);
+          panel.set({ kind: "list" });
+        }}
+        onPair={addDimension}
+        onRemove={removeItem}
+        onOrder={setDimensionOrder}
+        onJump={jumpToGuide}
+        onJumpDimension={jumpToDimension}
+        onColor={line => replaceLine(line)}
+        onDimensionColor={(d, color) => replaceDimension({ ...d, color })}
+      />
     </View>
   );
 }

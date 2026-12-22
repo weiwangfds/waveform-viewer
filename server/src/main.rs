@@ -23,6 +23,7 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
+use waveform_viewer_native::catalog;
 use waveform_viewer_native::wave::{WaveFile, convert_progress};
 
 mod config;
@@ -485,6 +486,46 @@ struct HealthResponse {
     ok: bool,
 }
 
+/// Runs one folder-catalog command (create/rename/move/remove/assign/…) in
+/// the server's SQLite library under `data_dir/.waveforms`. Folders are
+/// logical: source captures and `.wfm` caches keep their paths, assignments
+/// are keyed by file display name, and unassigned files live in the implicit
+/// default folder (id 1). Known catalog error strings map to 4xx statuses so
+/// clients can localize them.
+async fn library_command(
+    State(state): State<AppState>,
+    Json(command): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let data_dir = state.data_dir.as_ref().clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let parsed: catalog::Command =
+            serde_json::from_value(command).map_err(|error| error.to_string())?;
+        catalog::execute(&data_dir, parsed)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("worker failed: {error}")))?
+    .map_err(|message| match message.as_str() {
+        "folder_conflict" => ApiError {
+            status: StatusCode::CONFLICT,
+            message,
+        },
+        "folder_name" | "folder_missing" | "folder_cycle" | "folder_not_empty" => {
+            ApiError::bad_request(message)
+        }
+        _ => ApiError::internal(message),
+    })?;
+    Ok(Json(result))
+}
+
+/// Best-effort catalog maintenance alongside file uploads, renames and
+/// deletes: a failed catalog write never fails the file operation itself.
+fn catalog_maintenance(state: &AppState, command: catalog::Command) {
+    let data_dir = state.data_dir.as_ref().clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = catalog::execute(&data_dir, command);
+    });
+}
+
 async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { ok: true })
 }
@@ -854,6 +895,12 @@ async fn upload_complete(
     .map_err(|error| ApiError::internal(format!("worker failed: {error}")))?
     .map_err(ApiError::bad_request)?;
     drop(permit);
+    catalog_maintenance(
+        &state,
+        catalog::Command::Sync {
+            names: vec![meta.name.clone()],
+        },
+    );
     start_conversion(state.clone(), meta.name.clone(), csv, wfm, meta.size).await?;
     Ok(Json(UploadCompleteResponse {
         name: meta.name,
@@ -965,6 +1012,13 @@ async fn rename_file(
             tasks.insert(new_name.clone(), info);
         }
     }
+    catalog_maintenance(
+        &state,
+        catalog::Command::RenameFile {
+            name: old_name,
+            next: new_name.clone(),
+        },
+    );
     Ok(Json(json!({ "ok": true, "name": new_name })))
 }
 
@@ -988,6 +1042,7 @@ async fn delete_file(
     if let Ok(mut tasks) = state.tasks.lock() {
         tasks.remove(&name);
     }
+    catalog_maintenance(&state, catalog::Command::Forget { name });
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1161,6 +1216,29 @@ async fn values_at_file(
 }
 
 #[derive(Deserialize)]
+struct SnapRequest {
+    time: f64,
+    left: f64,
+    right: f64,
+    targets: Vec<f64>,
+    #[serde(flatten)]
+    config: EngineConfig,
+}
+
+async fn snap_file(
+    State(state): State<AppState>,
+    AxumPath(raw_name): AxumPath<String>,
+    Json(request): Json<SnapRequest>,
+) -> ApiResult<NumbersResponse> {
+    let name = sanitize_id(&raw_name)?;
+    let SnapRequest { time, left, right, targets, config } = request;
+    let values = blocked(state, name, config, move |wave, _, _| {
+        wave.snap_sync(time, left, right, &targets)
+    }).await?;
+    Ok(Json(NumbersResponse { values }))
+}
+
+#[derive(Deserialize)]
 struct SampleRequest {
     channel: f64,
     time: f64,
@@ -1299,6 +1377,7 @@ async fn main() {
         .route("/health", get(health))
         .route("/config", get(public_config))
         .route("/files", get(list_files))
+        .route("/library", post(library_command))
         .route("/files/upload", post(upload_file))
         .route("/files/{name}/progress", get(file_progress))
         .route("/files/{name}/open", post(open_file))
@@ -1308,6 +1387,7 @@ async fn main() {
         .route("/files/{name}/trigger", post(trigger_file))
         .route("/files/{name}/histogram", post(histogram_file))
         .route("/files/{name}/values-at", post(values_at_file))
+        .route("/files/{name}/snap", post(snap_file))
         .route("/files/{name}/sample", post(sample_file))
         .route("/files/{name}/extent", post(extent_file))
         .route("/files/{name}", put(rename_file).delete(delete_file))

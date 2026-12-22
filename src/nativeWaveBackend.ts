@@ -18,6 +18,7 @@ function wrap(wave: WaveFile): WaveEngine {
     extent: (channel, i0, i1) => wave.extent(channel, i0, i1),
     y: (channel, index) => wave.y(channel, index),
     valuesAt: (time) => wave.valuesAt(time),
+    snapGuide: (time, left, right, targets) => wave.snapGuide(time, left, right, targets),
     sample: (channel, time) => wave.sample(channel, time),
     trace: (channel, opts) => wave.trace(channel, opts),
     stats: (channels, x0, x1) => wave.stats(channels, x0, x1),

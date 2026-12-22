@@ -1,4 +1,5 @@
 import { effect, host, mount, Picker, signal, Storage, View } from "nsh";
+import type { PickedFile } from "nsh";
 import { Head } from "nsh/web";
 import { t } from "nsh/i18n";
 import { WaveLibrary, type BuildTask, type Notice, type WaveFileMeta, type WaveformFile } from "./src/Library";
@@ -6,7 +7,7 @@ import { SopPage } from "./src/SopPage";
 import { WaveformViewer } from "./src/WaveformViewer";
 import { loadAppearance } from "./src/appearance";
 import { loadLanguage } from "./src/i18n";
-import { annotationStorageKey } from "./src/scope/annotations";
+import { guideStorageKey } from "./src/scope/guides";
 import { buildBatchReport } from "./src/batchReport";
 import { saveExportFile } from "./src/exportFile";
 import {
@@ -18,8 +19,18 @@ import {
   initWebUpload,
   installWebWaveBackend,
   renameWebFile,
+  runWebLibraryCommand,
   uploadWebFileChunked,
 } from "./src/webWaveBackend";
+import {
+  ALL_FILES_ID,
+  DEFAULT_FOLDER_ID,
+  EMPTY_CATALOG,
+  catalogErrorText,
+  parseCatalogResponse,
+  type CatalogCommand,
+  type CatalogState,
+} from "./src/libraryFolders";
 
 const API_BASE = "/api";
 const FILE_META_KEY = "waveform-file-meta";
@@ -82,7 +93,32 @@ function AppWeb() {
   const notice = signal<Notice | null>(null);
   const uploading = signal(false);
   const batchExporting = signal(false);
+  const catalog = signal<CatalogState>(EMPTY_CATALOG);
+  const selectedFolderId = signal(ALL_FILES_ID);
   const pendingHostUploads = new Map<string, PendingHostUpload>();
+
+  const runCatalog = async (command: CatalogCommand, reportError = true): Promise<CatalogState | null> => {
+    try {
+      const next = parseCatalogResponse(await runWebLibraryCommand(API_BASE, command));
+      catalog.set(next);
+      return next;
+    } catch (error) {
+      if (reportError) notice.set({ kind: "error", text: catalogErrorText(error) });
+      return null;
+    }
+  };
+
+  /** Keeps the selection valid once the folder set changes. */
+  const ensureFolderSelection = (next: CatalogState | null) => {
+    const selected = selectedFolderId();
+    if (selected > DEFAULT_FOLDER_ID && (!next || !next.folders.some((folder) => folder.id === selected))) {
+      selectedFolderId.set(ALL_FILES_ID);
+    }
+  };
+
+  /** The folder uploads land in: the selected one, or the implicit default. */
+  const uploadTargetFolder = () =>
+    selectedFolderId() === ALL_FILES_ID ? DEFAULT_FOLDER_ID : selectedFolderId();
 
   const loadFiles = async (silent = false) => {
     if (!silent) filesLoading.set(true);
@@ -97,6 +133,8 @@ function AppWeb() {
         })),
       );
       filesError.set(null);
+      // Discover new captures into the folder catalog (assignments preserved).
+      void runCatalog({ op: "sync", names: remote.map((file) => file.name) }, false);
     } catch (error) {
       files.set([]);
       filesError.set(errorText(error));
@@ -303,6 +341,10 @@ function AppWeb() {
       const result = await runHostUpload(job.name, job.fileId, job.size, job.lastModified);
       if (result.ok) {
         saved += 1;
+        const target = uploadTargetFolder();
+        if (target !== DEFAULT_FOLDER_ID) {
+          await runCatalog({ op: "assign", name: job.name, folder: target }, false);
+        }
         pendingHostUploads.delete(job.name);
         void host.call("waveform.releaseFile", { fileId: job.fileId }, { timeout: 1000 }).catch(() => {});
       } else {
@@ -322,11 +364,8 @@ function AppWeb() {
     }
   };
 
-  const uploadLegacyWaveforms = async () => {
-    const picked = await Picker.pickFiles({
-      multiple: true,
-      limit: 20,
-    });
+  const uploadLegacyWaveforms = async (dropped?: PickedFile[]) => {
+    const picked = dropped ?? (await Picker.pickFiles({ multiple: true, limit: 20 }));
     if (!picked.length) return;
     const errors: string[] = [];
     let saved = 0;
@@ -367,8 +406,13 @@ function AppWeb() {
         });
         patchBuild(name, { status: "converting", progress: 0, speed: undefined, error: null });
         const ok = await finishBuild(name);
-        if (ok) saved += 1;
-        else {
+        if (ok) {
+          saved += 1;
+          const target = uploadTargetFolder();
+          if (target !== DEFAULT_FOLDER_ID) {
+            await runCatalog({ op: "assign", name, folder: target }, false);
+          }
+        } else {
           const failed = builds().find((build) => build.id === name);
           errors.push(
             t("app.parse.error", {
@@ -416,6 +460,62 @@ function AppWeb() {
     }
   };
 
+  /** Waveform files dropped from the file manager or another browser window
+   * upload into the current folder through the chunked/resumable API. */
+  const dropWaveformFiles = (event: {
+    uris: string[];
+    files: { file: unknown; name: string; size: number; status: string }[];
+  }): void => {
+    if (uploading()) return;
+    const items: PickedFile[] = [];
+    for (const item of event.files) {
+      if (!item.file || item.status !== "read") continue;
+      items.push({
+        file: item.file as File,
+        name: item.name,
+        relativePath: "",
+        type: "",
+        size: item.size,
+        status: "read",
+      });
+    }
+    if (!items.length) {
+      if (event.uris.length || event.files.length) {
+        notice.set({ kind: "error", text: t("app.drop.unsupported") });
+      }
+      return;
+    }
+    uploading.set(true);
+    notice.set(null);
+    uploadLegacyWaveforms(items)
+      .catch((error: unknown) => {
+        notice.set({ kind: "error", text: errorText(error) });
+      })
+      .finally(() => {
+        uploading.set(false);
+      });
+  };
+
+  const createFolder = (parent: number, name: string) => {
+    void runCatalog({ op: "create", parent, name });
+  };
+
+  const renameFolder = (id: number, name: string) => {
+    void runCatalog({ op: "rename", id, name });
+  };
+
+  const deleteFolder = (id: number) => {
+    void runCatalog({ op: "remove", id }).then(ensureFolderSelection);
+  };
+
+  const moveFolder = (id: number, parent: number) => {
+    void runCatalog({ op: "moveFolder", id, parent }).then(ensureFolderSelection);
+  };
+
+  const moveFileToFolder = (name: string, folder: number) => {
+    void runCatalog({ op: "assign", name, folder });
+  };
+
   const retryBuild = async (task: BuildTask) => {
     if (uploading()) return;
     const pending = pendingHostUploads.get(task.name);
@@ -436,6 +536,10 @@ function AppWeb() {
       if (result.ok) {
         pendingHostUploads.delete(task.name);
         void host.call("waveform.releaseFile", { fileId: pending.fileId }, { timeout: 1000 }).catch(() => {});
+        const target = uploadTargetFolder();
+        if (target !== DEFAULT_FOLDER_ID) {
+          await runCatalog({ op: "assign", name: task.name, folder: target }, false);
+        }
         await loadFiles(true);
         notice.set({ kind: "info", text: t("app.import.done", { count: 1 }) });
       } else {
@@ -487,15 +591,15 @@ function AppWeb() {
         persistFileMeta(next);
       }
       try {
-        const oldKey = annotationStorageKey(file.name);
-        const newKey = annotationStorageKey(nextName);
-        const savedAnnotations = await Storage.getItem(oldKey);
-        if (savedAnnotations) {
-          await Storage.setItem(newKey, savedAnnotations);
+        const oldKey = guideStorageKey(file.name);
+        const newKey = guideStorageKey(nextName);
+        const savedGuides = await Storage.getItem(oldKey);
+        if (savedGuides) {
+          await Storage.setItem(newKey, savedGuides);
           await Storage.removeItem(oldKey);
         }
       } catch {
-        // Annotation migration is best-effort.
+        // Guide migration is best-effort.
       }
       await loadFiles(true);
       notice.set({ kind: "info", text: t("app.file.renamed", { name: nextName }) });
@@ -513,7 +617,7 @@ function AppWeb() {
         delete next[file.name];
         persistFileMeta(next);
       }
-      await Storage.removeItem(annotationStorageKey(file.name)).catch(() => {});
+      await Storage.removeItem(guideStorageKey(file.name)).catch(() => {});
       await loadFiles(true);
       notice.set({ kind: "info", text: t("app.file.deleted", { name: file.name }) });
     } catch (error) {
@@ -587,6 +691,7 @@ function AppWeb() {
           <If
             when={screen() === "sop"}
             else={
+          <View style={{ flex: 1 }} onFileDrop={dropWaveformFiles}>
           <WaveLibrary
             hideStorage
             storageDir="server"
@@ -601,6 +706,14 @@ function AppWeb() {
             uploading={uploading()}
             batchExporting={batchExporting()}
             builds={builds()}
+            catalog={catalog()}
+            selectedFolderId={selectedFolderId()}
+            onSelectFolder={(id) => selectedFolderId.set(id)}
+            onCreateFolder={createFolder}
+            onRenameFolder={renameFolder}
+            onDeleteFolder={deleteFolder}
+            onMoveFolder={moveFolder}
+            onMoveFile={moveFileToFolder}
             onUpload={() => void uploadWaveforms()}
             onRefresh={() => void loadFiles()}
             onBatchExport={() => void batchExport()}
@@ -613,6 +726,7 @@ function AppWeb() {
             onDismissBuild={(task) => dismissBuild(task)}
             onOpenSop={() => screen.set("sop")}
           />
+          </View>
             }
           >
             <SopPage onBack={() => screen.set("home")} />

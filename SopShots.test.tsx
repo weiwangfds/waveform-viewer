@@ -77,12 +77,45 @@ test(
     await app.screenshot(`${OUT}/report.png`);
     await app.press("id:report-toggle");
 
-    await app.rightClick("id:scope-plot");
-    await app.chooseMenuItem("文字标注（点击位置）…");
-    await app.waitFor("id:annotation-editor", { timeout: 10_000 });
-    await app.type("id:annotation-input", "触发点");
-    await app.press("id:annotation-save");
-    await app.screenshot(`${OUT}/annotation.png`);
+    for (let c = 1; c < 7; c++) await app.press(`id:channel-toggle-${c}`);
+    // Zoom into a few periods so the guide positions are easy to see.
+    for (let step = 0; step < 2; step++) {
+      await app.press("id:box-zoom");
+      await app.drag("id:scope-plot", { x: 19, y: 65 });
+      await app.wait(500);
+    }
+    const add = async (label: string) => {
+      await app.rightClick("id:scope-plot");
+      await app.chooseMenuItem(label);
+      await app.wait(300);
+    };
+    for (const x of [-245, -45, 195]) {
+      await add("添加 X 辅助线（时间）");
+      await app.drag("id:scope-plot", { x, y: 0 });
+    }
+    for (const y of [-140, 115]) {
+      await add("添加 Y 辅助线（电压）");
+      await app.drag("id:scope-plot", { x: 0, y });
+    }
+    await add("辅助线与量测…");
+    await app.waitFor("id:guide-edit-1", { timeout: 5000 });
+    await app.press("id:guide-edit-1");
+    await app.waitFor("id:guide-name");
+    await app.clear("id:guide-name");
+    await app.type("id:guide-name", "起点");
+    await app.press("id:guide-save");
+    await app.waitFor("id:guide-pair-1");
+    await app.press("id:guide-pair-1");
+    await app.waitFor("id:pair-with-3");
+    await app.press("id:pair-with-3");
+    await app.waitFor("id:guide-pair-4");
+    await app.press("id:guide-pair-4");
+    await app.waitFor("id:pair-with-5");
+    await app.press("id:pair-with-5");
+    await app.waitFor("id:dimension-reverse-7");
+    await app.press("id:guide-close");
+    await app.wait(250);
+    await app.screenshot(`${OUT}/guides.png`);
 
     await app.press("id:back-home");
     await app.waitFor("id:home-screen", { timeout: 10_000 });

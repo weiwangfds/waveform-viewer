@@ -418,7 +418,7 @@ export function formatTimeValue(us: number, spanUs: number): string {
 }
 
 /** Formats a single time value with an automatically chosen s/ms/µs/ns/ps unit and readable precision. */
-export function formatTimeAdaptive(us: number): string {
+export function formatTimeAdaptive(us: number, significantDigits?: number): string {
   if (!Number.isFinite(us)) return "—";
   const abs = Math.abs(us);
   if (abs === 0) return "0 µs";
@@ -437,6 +437,7 @@ export function formatTimeAdaptive(us: number): string {
     value = us * 1e3;
     unit = "ns";
   }
+  if (significantDigits) return `${Number(value.toPrecision(significantDigits))} ${unit}`;
   const magnitude = Math.abs(value);
   const decimals = magnitude >= 1000 ? 0 : magnitude >= 100 ? 1 : magnitude >= 10 ? 2 : magnitude >= 1 ? 3 : 4;
   return `${value.toFixed(decimals)} ${unit}`;
@@ -448,11 +449,6 @@ export function formatFrequencyHz(hz: number): string {
   if (hz >= 1e6) return `${(hz / 1e6).toFixed(3)} MHz`;
   if (hz >= 1e3) return `${(hz / 1e3).toFixed(3)} kHz`;
   return `${hz.toFixed(3)} Hz`;
-}
-
-export function formatFrequency(dtUs: number): string {
-  if (!(dtUs > 0)) return "—";
-  return formatFrequencyHz(1e6 / dtUs);
 }
 
 export function timeAxis(x0: number, x1: number, width: number): TimeAxis {
@@ -484,73 +480,8 @@ export function timeAxis(x0: number, x1: number, width: number): TimeAxis {
   return { unit: unit.name, ticks };
 }
 
-export interface CursorLine {
-  id: number;
-  label: string; // X1, X2 … / Y1, Y2 …
-  mode: "x" | "y";
-  time: number; // X line position (µs)
-  channel: number; // Y line lane channel (-1: merged global scale)
-  value: number; // Y line voltage
-}
-
-export interface MeasureState {
-  lines: CursorLine[];
-  nextId: number;
-  arrowX: number; // fraction: vertical arrow x for Y intervals
-  arrowY: number; // fraction: horizontal arrow y for X intervals
-  arrowTime: number | null; // data time for the vertical interval arrow
-  arrowAnchor: AnnotationAnchor | null; // data voltage anchor for the horizontal interval arrow
-}
-
-export function emptyMeasureState(): MeasureState {
-  return { lines: [], nextId: 1, arrowX: 0.5, arrowY: 0.5, arrowTime: null, arrowAnchor: null };
-}
-
-export interface AnnotationAnchor {
-  channel: number;
-  value: number;
-}
-
-export interface AnnotationBox {
-  y0: number;
-  y1: number;
-  topAnchor?: AnnotationAnchor | null;
-  bottomAnchor?: AnnotationAnchor | null;
-}
-
-export interface AnnotationPoint {
-  time: number;
-  fy: number;
-  anchor?: AnnotationAnchor | null;
-}
-
-export type AnnotationShape = "text" | "range" | "rect" | "ellipse" | "arrow" | "pen";
-export type AnnotationDrawTool = "range" | "rect" | "ellipse" | "arrow" | "pen";
-
-export interface AnnotationShapeDraft {
-  shape: AnnotationShape;
-  time: number;
-  endTime: number | null;
-  box: AnnotationBox | null;
-  points: AnnotationPoint[] | null;
-}
-
-export interface WaveAnnotation {
-  id: number;
-  text: string;
-  shape: AnnotationShape;
-  time: number; // anchor time in microseconds
-  endTime: number | null; // range end in microseconds; null for a point annotation
-  labelFy: number | null; // normalized cursor height for text annotations
-  labelAnchor?: AnnotationAnchor | null; // data-space voltage anchor for text annotations
-  box: AnnotationBox | null; // normalized plot height range for rect/ellipse annotations
-  points: AnnotationPoint[] | null; // normalized points for arrow/pen annotations
-  color: string;
-}
-
-export interface AnnotationState {
-  items: WaveAnnotation[];
-  nextId: number;
+export function snapGuide(time: number, range: [number, number], targets: number[]): Promise<number[]> {
+  return activeWave ? activeWave.snapGuide(time, range[0], range[1], targets) : Promise.resolve([]);
 }
 
 export function sampleChannel(channel: number, time: number): number {

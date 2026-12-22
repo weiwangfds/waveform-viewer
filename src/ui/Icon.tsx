@@ -11,6 +11,7 @@ export type IconName =
   | "auto"
   | "smooth"
   | "box"
+  | "pin"
   | "measure"
   | "spectrum"
   | "report"
@@ -25,7 +26,12 @@ export type IconName =
   | "refresh"
   | "popout"
   | "locate"
-  | "star";
+  | "star"
+  | "folder"
+  | "folderOpen"
+  | "chevronRight"
+  | "chevronDown"
+  | "plus";
 
 export interface IconProps {
   name: IconName;
@@ -137,6 +143,18 @@ export function Icon(props: IconProps) {
             cx.arc(2.3, 10.4, 1.15, 0, Math.PI * 2);
             cx.arc(13.7, 5.6, 1.15, 0, Math.PI * 2);
             cx.fill();
+            break;
+          }
+          case "pin": {
+            cx.setLineDash([2, 2]);
+            cx.beginPath();
+            cx.roundRect(1, 1, 14, 14, 2);
+            stroke();
+            cx.setLineDash([]);
+            cx.beginPath();
+            cx.arc(8, 7, 2.2, Math.PI, 2 * Math.PI);
+            stroke();
+            cx.fillRect(4.6, 7, 6.8, 5);
             break;
           }
           case "box": {
@@ -319,6 +337,53 @@ export function Icon(props: IconProps) {
             }
             cx.closePath();
             stroke();
+            break;
+          }
+          case "folder": {
+            cx.beginPath();
+            cx.moveTo(1.9, 12.8);
+            cx.lineTo(1.9, 3.6);
+            cx.lineTo(6.2, 3.6);
+            cx.lineTo(7.6, 5.2);
+            cx.lineTo(14.1, 5.2);
+            cx.lineTo(14.1, 12.8);
+            cx.closePath();
+            stroke();
+            break;
+          }
+          case "folderOpen": {
+            cx.beginPath();
+            cx.moveTo(1.9, 12.8);
+            cx.lineTo(1.9, 3.6);
+            cx.lineTo(6.2, 3.6);
+            cx.lineTo(7.6, 5.2);
+            cx.lineTo(12.4, 5.2);
+            line(12.4, 7.2, 14.3, 7.2);
+            cx.moveTo(14.3, 7.2);
+            cx.lineTo(12.6, 12.8);
+            cx.lineTo(1.9, 12.8);
+            stroke();
+            break;
+          }
+          case "chevronRight": {
+            cx.beginPath();
+            cx.moveTo(6.2, 3.6);
+            cx.lineTo(10.6, 8);
+            cx.lineTo(6.2, 12.4);
+            stroke();
+            break;
+          }
+          case "chevronDown": {
+            cx.beginPath();
+            cx.moveTo(3.6, 6.2);
+            cx.lineTo(8, 10.6);
+            cx.lineTo(12.4, 6.2);
+            stroke();
+            break;
+          }
+          case "plus": {
+            line(8, 3.2, 8, 12.8);
+            line(3.2, 8, 12.8, 8);
             break;
           }
         }

@@ -13,6 +13,7 @@ use crate::blocking;
 mod format;
 mod formats;
 mod freq;
+mod guides;
 mod ingest;
 mod measure;
 mod search;
@@ -1317,6 +1318,29 @@ impl WaveFile {
         } else {
             Some(i)
         }
+    }
+
+    /// Snap to a raw time stamp or the closest visible voltage crossing.
+    pub async fn snap_guide(
+        this: Instance<Self>,
+        time: f64,
+        left: f64,
+        right: f64,
+        targets: Vec<f64>,
+    ) -> Result<Vec<f64>, String> {
+        if targets.is_empty() {
+            return this.with_mut(|wave| wave.snap_sync(time, left, right, &[]));
+        }
+        let (path, math, reference) =
+            this.with(|wave| (wave.path.clone(), wave.math, wave.reference.clone()));
+        blocking(move || {
+            let mut wave = Self::open_sync(path)?;
+            wave.math = math;
+            wave.reference = reference;
+            wave.snap_sync(time, left, right, &targets)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// Values of every channel at the sample nearest `time` (microseconds).

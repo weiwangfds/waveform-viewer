@@ -4,7 +4,7 @@ import { ThemeToggle } from "./appearance";
 import { LanguageToggle } from "./i18n";
 import { Icon } from "./ui/Icon";
 import { secondaryButton } from "./ui/styles";
-import annotationShot from "../docs/sop/annotation.jpg";
+import guidesShot from "../docs/sop/guides.jpg";
 import histogramShot from "../docs/sop/histogram.jpg";
 import libraryShot from "../docs/sop/library.jpg";
 import mathShot from "../docs/sop/math.jpg";
@@ -122,13 +122,13 @@ const SECTIONS: SopSection[] = [
     ],
   },
   {
-    titleKey: "sop.sec.annotate.title",
-    shot: annotationShot,
+    titleKey: "sop.sec.guides.title",
+    shot: guidesShot,
     markers: [
-      { x: 61, y: 52, key: "sop.annotate.m1" },
-      { x: 58, y: 38, key: "sop.annotate.m2" },
+      { x: 37, y: 21, key: "sop.guides.m1" },
+      { x: 51, y: 30, key: "sop.guides.m2" },
     ],
-    bodyKeys: ["sop.sec.annotate.p1"],
+    bodyKeys: ["sop.sec.guides.p1", "sop.sec.guides.p2"],
   },
   {
     titleKey: "sop.sec.settings.title",

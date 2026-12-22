@@ -11,10 +11,19 @@ import { t } from "nsh/i18n";
 import { WaveformViewer } from "./src/WaveformViewer";
 import { waveCachePath } from "./src/scopeData";
 import { installNativeWaveBackend } from "./src/nativeWaveBackend";
-import { annotationStorageKey } from "./src/scope/annotations";
+import { guideStorageKey } from "./src/scope/guides";
 import { buildBatchReport } from "./src/batchReport";
 import { loadLanguage } from "./src/i18n";
 import { SopPage } from "./src/SopPage";
+import {
+  ALL_FILES_ID,
+  DEFAULT_FOLDER_ID,
+  EMPTY_CATALOG,
+  catalogErrorText,
+  parseCatalogResponse,
+  type CatalogCommand,
+  type CatalogState,
+} from "./src/libraryFolders";
 
 installNativeWaveBackend();
 
@@ -30,6 +39,15 @@ const DEFAULT_STORAGE_DIR = (() => {
 })();
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+/** A `file:///…` URL as dropped by a desktop file manager, as a plain path. */
+const pathFromFileUri = (uri: string): string | null => {
+  if (!uri.startsWith("file://")) return null;
+  try {
+    return decodeURIComponent(uri.slice("file://".length));
+  } catch {
+    return null;
+  }
+};
 const WAVE_EXTENSIONS = [
   ".csv",
   ".tsv",
@@ -62,6 +80,31 @@ function App() {
   const storageDraft = signal(DEFAULT_STORAGE_DIR);
   const storageError = signal<string | null>(null);
   const storageSaving = signal(false);
+  const catalog = signal<CatalogState>(EMPTY_CATALOG);
+  const selectedFolderId = signal(ALL_FILES_ID);
+
+  const runCatalog = async (command: CatalogCommand, reportError = true): Promise<CatalogState | null> => {
+    const dir = storageDir();
+    if (!dir) return null;
+    try {
+      const next = parseCatalogResponse(
+        JSON.parse(await WaveFiles.libraryFolders(dir, JSON.stringify(command))),
+      );
+      catalog.set(next);
+      return next;
+    } catch (error) {
+      if (reportError) notice.set({ kind: "error", text: catalogErrorText(error) });
+      return null;
+    }
+  };
+
+  /** Keeps the selection valid once the folder set changes. */
+  const ensureFolderSelection = (next: CatalogState | null) => {
+    const selected = selectedFolderId();
+    if (selected > DEFAULT_FOLDER_ID && (!next || !next.folders.some((folder) => folder.id === selected))) {
+      selectedFolderId.set(ALL_FILES_ID);
+    }
+  };
 
   const loadFiles = async (dir: string, silent = false) => {
     if (!silent) filesLoading.set(true);
@@ -107,6 +150,9 @@ function App() {
       items.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
       files.set(items);
       filesError.set(null);
+      // Discover new captures into the folder catalog (assignments preserved);
+      // best-effort, never blocks the list.
+      void runCatalog({ op: "sync", names: items.map((item) => item.name) }, false);
     } catch (error) {
       files.set([]);
       filesError.set(errorText(error));
@@ -222,7 +268,11 @@ function App() {
     builds.update((list) => [...list.filter((build) => !ids.has(build.id)), ...tasks]);
   };
 
-  const runBuild = async (dir: string, task: BuildTask): Promise<{ ok: boolean; error?: string }> => {
+  const runBuild = async (
+    dir: string,
+    task: BuildTask,
+    targetFolder: number,
+  ): Promise<{ ok: boolean; error?: string }> => {
     patchBuild(task.id, { status: "converting", progress: 0, error: null });
     let timer: number | undefined;
     const tick = () => {
@@ -244,6 +294,9 @@ function App() {
       patchBuild(task.id, { progress: 1 });
       removeBuild(task.id);
       await loadFiles(dir, true);
+      if (targetFolder !== DEFAULT_FOLDER_ID) {
+        await runCatalog({ op: "assign", name: task.name, folder: targetFolder }, false);
+      }
       return { ok: true };
     } catch (error) {
       clearInterval(timer);
@@ -253,7 +306,7 @@ function App() {
     }
   };
 
-  const runBuilds = async (dir: string, tasks: BuildTask[]) => {
+  const runBuilds = async (dir: string, tasks: BuildTask[], targetFolder: number) => {
     const queue = [...tasks];
     const errors: string[] = [];
     let saved = 0;
@@ -261,7 +314,7 @@ function App() {
       while (queue.length) {
         const task = queue.shift();
         if (!task) continue;
-        const result = await runBuild(dir, task);
+        const result = await runBuild(dir, task, targetFolder);
         if (result.ok) saved += 1;
         else errors.push(t("app.parse.error", { name: task.name, error: result.error ?? t("app.error.parseFailed") }));
       }
@@ -271,111 +324,154 @@ function App() {
     return { saved, errors };
   };
 
-  const uploadWaveforms = async () => {
+  const importWaveformPaths = async (paths: string[]): Promise<void> => {
     const dir = storageDir();
-    if (!dir || uploading()) return;
+    if (!dir || !paths.length) return;
     uploading.set(true);
     notice.set(null);
     try {
-      const errors: string[] = [];
+      const targetFolder = selectedFolderId() === ALL_FILES_ID ? DEFAULT_FOLDER_ID : selectedFolderId();
+      const uploadedAt = Date.now();
+      const pending: BuildTask[] = [];
+      for (const sourcePath of paths) {
+        const name = basename(sourcePath);
+        const destPath = waveCachePath(join(dir, name));
+        let size = 0;
+        try {
+          size = (await stat(sourcePath)).size;
+        } catch {
+          // Size is display-only.
+        }
+        pending.push({
+          id: destPath,
+          name,
+          sourcePath,
+          destPath,
+          size,
+          uploadedAt,
+          status: "queued",
+          progress: 0,
+          error: null,
+        });
+      }
+      const unique = Array.from(new Map(pending.map((task) => [task.id, task])).values());
+      if (unique.length) enqueueBuilds(unique);
+      const { saved, errors } = await runBuilds(dir, unique, targetFolder);
+      await loadFiles(dir);
+      if (errors.length) {
+        notice.set({
+          kind: saved > 0 ? "info" : "error",
+          text: `${saved > 0 ? t("app.import.summary", { count: saved }) : ""}${errors.join(t("common.listSeparator"))}`,
+        });
+      } else if (saved > 0) {
+        notice.set({ kind: "info", text: t("app.import.done", { count: saved }) });
+      }
+    } finally {
+      uploading.set(false);
+    }
+  };
+
+  /** Waveform files dropped from the OS file manager import into the current folder. */
+  const dropWaveformFiles = (event: {
+    uris: string[];
+    files: { name: string; status: string }[];
+  }): void => {
+    if (uploading()) return;
+    const paths = event.uris
+      .map(pathFromFileUri)
+      .filter((path): path is string => path !== null)
+      .filter((path) => isWaveTextName(basename(path)));
+    if (!paths.length) {
+      if (event.uris.length || event.files.length) {
+        notice.set({ kind: "error", text: t("app.drop.unsupported") });
+      }
+      return;
+    }
+    void importWaveformPaths(paths);
+  };
+
+  const uploadWaveforms = async () => {
+    const dir = storageDir();
+    if (!dir || uploading()) return;
+    notice.set(null);
+    let nativePaths: string[] | null | undefined;
+    try {
+      nativePaths = await WaveFiles.pickWaveFiles();
+    } catch {
+      // Headless/unsupported desktop dialogs fall back to the byte picker.
+      nativePaths = undefined;
+    }
+    if (nativePaths !== undefined) {
+      if (!nativePaths || nativePaths.length === 0) return;
+      await importWaveformPaths(nativePaths);
+      return;
+    }
+    uploading.set(true);
+    const errors: string[] = [];
+    const targetFolder = selectedFolderId() === ALL_FILES_ID ? DEFAULT_FOLDER_ID : selectedFolderId();
+    try {
       const pending: BuildTask[] = [];
       const saveJobs: { task: BuildTask; file: { bytes(): Promise<Uint8Array> } }[] = [];
       const uploadedAt = Date.now();
-      let nativePaths: string[] | null | undefined;
-      try {
-        nativePaths = await WaveFiles.pickWaveFiles();
-      } catch {
-        // Headless/unsupported desktop dialogs fall back to the byte picker.
-        nativePaths = undefined;
-      }
-      if (nativePaths !== undefined) {
-        if (!nativePaths || nativePaths.length === 0) return;
-        for (const sourcePath of nativePaths) {
-          const name = basename(sourcePath);
-          const destPath = waveCachePath(join(dir, name));
-          let size = 0;
-          try {
-            size = (await stat(sourcePath)).size;
-          } catch {
-            // Size is display-only.
-          }
-          pending.push({
-            id: destPath,
-            name,
-            sourcePath,
-            destPath,
-            size,
-            uploadedAt,
-            status: "queued",
-            progress: 0,
-            error: null,
-          });
+      const picked = await Picker.pickFiles({
+        multiple: true,
+        limit: 20,
+      });
+      if (!picked.length) return;
+      for (const item of picked) {
+        if (item.status !== "read" || !item.file) {
+          errors.push(t("app.parse.error", { name: item.name, error: t("app.error.fileTooLarge") }));
+          continue;
         }
-      } else {
-        const picked = await Picker.pickFiles({
-          multiple: true,
-          limit: 20,
-        });
-        if (!picked.length) return;
-        for (const item of picked) {
-          if (item.status !== "read" || !item.file) {
-            errors.push(t("app.parse.error", { name: item.name, error: t("app.error.fileTooLarge") }));
-            continue;
-          }
-          const name = basename(item.name);
-          const file = item.file;
-          const csvPath = join(dir, name);
-          const destPath = waveCachePath(csvPath);
-          const task: BuildTask = {
-            id: destPath,
-            name,
-            sourcePath: csvPath,
-            destPath,
-            size: 0,
-            uploadedAt,
-            status: "queued",
-            progress: 0,
-            error: null,
-          };
-          pending.push(task);
-          saveJobs.push({ task, file });
-        }
+        const name = basename(item.name);
+        const file = item.file;
+        const csvPath = join(dir, name);
+        const destPath = waveCachePath(csvPath);
+        const task: BuildTask = {
+          id: destPath,
+          name,
+          sourcePath: csvPath,
+          destPath,
+          size: 0,
+          uploadedAt,
+          status: "queued",
+          progress: 0,
+          error: null,
+        };
+        pending.push(task);
+        saveJobs.push({ task, file });
       }
       const unique = Array.from(new Map(pending.map((task) => [task.id, task])).values());
       const uniqueSet = new Set(unique);
       if (unique.length) enqueueBuilds(unique);
       const toConvert: BuildTask[] = [];
-      if (saveJobs.length) {
-        for (const job of saveJobs) {
-          if (!uniqueSet.has(job.task)) continue;
-          try {
-            const bytes = await job.file.bytes();
-            await WaveFiles.saveFile(job.task.sourcePath, bytes);
-            job.task.size = bytes.length;
-            toConvert.push(job.task);
-          } catch (error) {
-            const message = errorText(error);
-            errors.push(t("app.parse.error", { name: job.task.name, error: message }));
-            patchBuild(job.task.id, { status: "error", error: message });
-          }
+      for (const job of saveJobs) {
+        if (!uniqueSet.has(job.task)) continue;
+        try {
+          const bytes = await job.file.bytes();
+          await WaveFiles.saveFile(job.task.sourcePath, bytes);
+          job.task.size = bytes.length;
+          toConvert.push(job.task);
+        } catch (error) {
+          const message = errorText(error);
+          errors.push(t("app.parse.error", { name: job.task.name, error: message }));
+          patchBuild(job.task.id, { status: "error", error: message });
         }
-      } else {
-        toConvert.push(...unique);
       }
+      let saved = 0;
       if (toConvert.length) {
-        const { saved, errors: buildErrors } = await runBuilds(dir, toConvert);
-        errors.push(...buildErrors);
+        const buildResult = await runBuilds(dir, toConvert, targetFolder);
+        saved = buildResult.saved;
+        errors.push(...buildResult.errors);
         await loadFiles(dir);
-        if (errors.length) {
-          notice.set({
-            kind: saved > 0 ? "info" : "error",
-            text: `${saved > 0 ? t("app.import.summary", { count: saved }) : ""}${errors.join(t("common.listSeparator"))}`,
-          });
-        } else if (saved > 0) {
-          notice.set({ kind: "info", text: t("app.import.done", { count: saved }) });
-        }
-      } else if (errors.length) {
-        notice.set({ kind: "error", text: errors.join(t("common.listSeparator")) });
+      }
+      if (errors.length) {
+        notice.set({
+          kind: saved > 0 ? "info" : "error",
+          text: `${saved > 0 ? t("app.import.summary", { count: saved }) : ""}${errors.join(t("common.listSeparator"))}`,
+        });
+      } else if (saved > 0) {
+        notice.set({ kind: "info", text: t("app.import.done", { count: saved }) });
       }
     } catch (error) {
       notice.set({ kind: "error", text: errorText(error) });
@@ -391,7 +487,8 @@ function App() {
     enqueueBuilds([retry]);
     uploading.set(true);
     try {
-      const result = await runBuild(dir, retry);
+      const targetFolder = selectedFolderId() === ALL_FILES_ID ? DEFAULT_FOLDER_ID : selectedFolderId();
+      const result = await runBuild(dir, retry, targetFolder);
       if (result.ok) {
         notice.set({ kind: "info", text: t("app.parse.done", { name: task.name }) });
       } else {
@@ -462,16 +559,17 @@ function App() {
         persistFileMeta(next);
       }
       try {
-        const oldKey = annotationStorageKey(oldWfm);
-        const newKey = annotationStorageKey(newWfm);
+        const oldKey = guideStorageKey(oldWfm);
+        const newKey = guideStorageKey(newWfm);
         const saved = await Storage.getItem(oldKey);
         if (saved) {
           await Storage.setItem(newKey, saved);
           await Storage.removeItem(oldKey);
         }
       } catch {
-        // Annotation migration is best-effort; the rename itself succeeded.
+        // Guide migration is best-effort; the rename itself succeeded.
       }
+      await runCatalog({ op: "renameFile", name: file.name, next: nextName }, false);
       await loadFiles(dir);
       notice.set({ kind: "info", text: t("app.file.renamed", { name: nextName }) });
     } catch (error) {
@@ -496,7 +594,8 @@ function App() {
         delete next[file.name];
         persistFileMeta(next);
       }
-      await Storage.removeItem(annotationStorageKey(waveCachePath(join(dir, file.name)))).catch(() => {});
+      await Storage.removeItem(guideStorageKey(waveCachePath(join(dir, file.name)))).catch(() => {});
+      await runCatalog({ op: "forget", name: file.name }, false);
       await loadFiles(dir);
       notice.set({ kind: "info", text: t("app.file.deleted", { name: file.name }) });
     } catch (error) {
@@ -512,6 +611,26 @@ function App() {
     else next[file.name] = { remark, tags };
     persistFileMeta(next);
     notice.set({ kind: "info", text: t("app.meta.saved", { name: file.name }) });
+  };
+
+  const createFolder = (parent: number, name: string) => {
+    void runCatalog({ op: "create", parent, name });
+  };
+
+  const renameFolder = (id: number, name: string) => {
+    void runCatalog({ op: "rename", id, name });
+  };
+
+  const deleteFolder = (id: number) => {
+    void runCatalog({ op: "remove", id }).then(ensureFolderSelection);
+  };
+
+  const moveFolder = (id: number, parent: number) => {
+    void runCatalog({ op: "moveFolder", id, parent }).then(ensureFolderSelection);
+  };
+
+  const moveFileToFolder = (name: string, folder: number) => {
+    void runCatalog({ op: "assign", name, folder });
   };
 
   const openFile = (file: WaveformFile) => {
@@ -590,7 +709,8 @@ function App() {
                       <If
                         when={screen() === "viewer" && selectedPath() !== null}
                         else={
-                      <WaveLibrary
+                          <View style={{ flex: 1 }} onFileDrop={dropWaveformFiles}>
+                            <WaveLibrary
                         storageDir={storageDir() ?? ""}
                         files={files()
                           .filter(
@@ -606,6 +726,14 @@ function App() {
                         uploading={uploading()}
                         batchExporting={batchExporting()}
                         builds={builds()}
+                        catalog={catalog()}
+                        selectedFolderId={selectedFolderId()}
+                        onSelectFolder={(id) => selectedFolderId.set(id)}
+                        onCreateFolder={createFolder}
+                        onRenameFolder={renameFolder}
+                        onDeleteFolder={deleteFolder}
+                        onMoveFolder={moveFolder}
+                        onMoveFile={moveFileToFolder}
                         onUpload={() => void uploadWaveforms()}
                         onRefresh={() => {
                           const dir = storageDir();
@@ -621,8 +749,9 @@ function App() {
                         onDismissBuild={(task) => removeBuild(task.id)}
                         onOpenSop={() => screen.set("sop")}
                       />
-                    }
-                  >
+                          </View>
+                        }
+                      >
                     <WaveformViewer
                       path={selectedPath() ?? ""}
                       onBack={backHome}

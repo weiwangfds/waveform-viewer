@@ -22,7 +22,7 @@ export interface HoverInfo {
   x1: number;
 }
 
-export type PlotHit = { kind: "xLine" | "yLine"; lineId: number } | { kind: "xArrow" | "yArrow" };
+export type PlotHit = { kind: "xLine" | "yLine" | "xArrow" | "yArrow"; id: number };
 
 export interface BoxRect {
   x0: number;
@@ -39,13 +39,4 @@ export interface TriggerMarker {
 export interface LaneAnimState {
   progress: number;
   from: Record<string, { top: number; height: number }>;
-}
-
-export interface AnnotationPreview {
-  tool: "range" | "rect" | "ellipse" | "arrow" | "pen";
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-  points: { x: number; y: number }[];
 }

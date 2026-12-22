@@ -1,16 +1,11 @@
 import {
   channelLabel,
-  formatFrequency,
   formatTimeValue,
-  type AnnotationState,
-  type CursorLine,
   type DatasetMeta,
-  type MeasureState,
 } from "../scopeData";
 import { t } from "nsh/i18n";
-import { annotationShapeLabel } from "./annotations";
 import { HIT_PIXELS } from "./constants";
-import type { HoverInfo, PlotHit, PlotRange } from "./types";
+import type { HoverInfo, PlotRange } from "./types";
 
 export interface HoverInput {
   frac: { fx: number; fy: number } | null;
@@ -73,10 +68,14 @@ export function hitsWaveformEnvelope(input: WaveformHitInput): boolean {
   const halfSpan = span / plotWidth / 2;
   const rangeSpan = range.y1 - range.y0;
   if (!(rangeSpan > 0)) return false;
+  // A signal outside a hand-set range is drawn flattened onto the lane's edge.
+  const traceTop = bounds.top + padY;
+  const toTraceY = (value: number) =>
+    Math.max(traceTop, Math.min(traceTop + traceHeight, traceTop + ((range.y1 - value) / rangeSpan) * traceHeight));
   for (const channel of lanes[lane]) {
     const value = sample(channel, time);
     if (Number.isFinite(value)) {
-      const waveYPx = bounds.top + padY + ((range.y1 - value) / rangeSpan) * traceHeight;
+      const waveYPx = toTraceY(value);
       if (Math.abs(waveYPx - pointerY) <= HIT_PIXELS) return true;
     }
     const [lo, hi] = extent(channel, time, halfSpan);
@@ -111,6 +110,10 @@ export function buildHoverInfo(input: HoverInput): HoverInfo | null {
   const halfSpan = span / plotWidth / 2;
   const rangeSpan = range.y1 - range.y0;
   if (!(rangeSpan > 0)) return null;
+  // A signal outside a hand-set range is drawn flattened onto the lane's edge.
+  const traceTop = top + padY;
+  const toTraceY = (value: number) =>
+    Math.max(traceTop, Math.min(traceTop + traceHeight, traceTop + ((range.y1 - value) / rangeSpan) * traceHeight));
   let bestChannel = -1;
   let bestValue = NaN;
   let bestDistance = Infinity;
@@ -118,7 +121,7 @@ export function buildHoverInfo(input: HoverInput): HoverInfo | null {
   for (const channel of lanes[lane]) {
     const value = sample(channel, time);
     if (!Number.isFinite(value)) continue;
-    const waveYPx = top + padY + ((range.y1 - value) / rangeSpan) * traceHeight;
+    const waveYPx = toTraceY(value);
     const waveFrac = waveYPx / plotHeight;
     const distance = Math.abs(waveYPx - pointerY);
     if (distance < bestDistance) {
@@ -132,100 +135,6 @@ export function buildHoverInfo(input: HoverInput): HoverInfo | null {
   return { channel: bestChannel, time, value: bestValue, fx: frac.fx, fy: frac.fy, pyFrac: bestFrac, x0, x1 };
 }
 
-export function buildMarkerLabel(state: MeasureState, laneOf: number[], x0: number, x1: number): string {
-  if (!state.lines.length) return "";
-  const span = x1 - x0;
-  const parts: string[] = [];
-  const xLines = state.lines.filter((line) => line.mode === "x").slice().sort((a, b) => a.id - b.id);
-  const yLines = state.lines
-    .filter((line) => line.mode === "y" && line.channel >= 0 && laneOf[line.channel] >= 0)
-    .slice()
-    .sort((a, b) => a.id - b.id);
-  for (const line of xLines) parts.push(`${line.label} ${formatTimeValue(line.time, span)}`);
-  const xSorted = xLines.slice().sort((a, b) => a.time - b.time);
-  if (xSorted.length >= 2) {
-    for (let i = 0; i < xSorted.length - 1; i++) {
-      const a = xSorted[i];
-      const b = xSorted[i + 1];
-      const dt = Math.abs(b.time - a.time);
-      parts.push(
-        t("scope.marker.dt", {
-          a: a.label,
-          b: b.label,
-          dt: formatTimeValue(dt, span),
-          freq: formatFrequency(dt),
-        }),
-      );
-    }
-    if (xSorted.length >= 3) {
-      const a = xSorted[0];
-      const b = xSorted[xSorted.length - 1];
-      const dt = Math.abs(b.time - a.time);
-      parts.push(
-        t("scope.marker.totalDt", {
-          a: a.label,
-          b: b.label,
-          dt: formatTimeValue(dt, span),
-          freq: formatFrequency(dt),
-        }),
-      );
-    }
-  }
-  for (const line of yLines) parts.push(`${line.label} ${line.value.toFixed(3)}`);
-  const effectiveLane = (line: CursorLine) => laneOf[line.channel];
-  const laneKeys: number[] = [];
-  for (const line of yLines) {
-    const key = effectiveLane(line);
-    if (!laneKeys.includes(key)) laneKeys.push(key);
-  }
-  for (const key of laneKeys) {
-    const group = yLines.filter((line) => effectiveLane(line) === key).slice().sort((a, b) => a.value - b.value);
-    if (group.length < 2) continue;
-    for (let i = 0; i < group.length - 1; i++) {
-      const a = group[i];
-      const b = group[i + 1];
-      parts.push(t("scope.marker.dv", { a: a.label, b: b.label, dv: Math.abs(b.value - a.value).toFixed(3) }));
-    }
-    if (group.length >= 3) {
-      const a = group[0];
-      const b = group[group.length - 1];
-      parts.push(
-        t("scope.marker.totalDv", { a: a.label, b: b.label, dv: Math.abs(b.value - a.value).toFixed(3) }),
-      );
-    }
-  }
-  return parts.join(t("common.listSeparator"));
-}
-
-export function buildAnnotationLabel(state: AnnotationState, x0: number, x1: number): string {
-  if (!state.items.length || !(x1 > x0)) return "";
-  const span = x1 - x0;
-  const visible = state.items
-    .filter((annotation) => {
-      const end =
-        annotation.endTime !== null && annotation.endTime > annotation.time
-          ? annotation.endTime
-          : annotation.time;
-      return end >= x0 && annotation.time <= x1;
-    })
-    .slice()
-    .sort((a, b) => a.time - b.time || a.id - b.id);
-  if (!visible.length) return "";
-  const parts = visible.map((annotation) => {
-    const end = annotation.endTime;
-    const name = annotation.text.trim() || annotationShapeLabel(annotation.shape);
-    if (end !== null && end > annotation.time) {
-      return t("scope.annotationItemRange", {
-        name,
-        start: formatTimeValue(annotation.time, span),
-        end: formatTimeValue(end, span),
-      });
-    }
-    return t("scope.annotationItem", { name, time: formatTimeValue(annotation.time, span) });
-  });
-  return `${t("scope.annotationPrefix")}${parts.join(t("common.listSeparator"))}`;
-}
-
 export function buildCursorLabel(
   lanes: number[][],
   hasMeta: boolean,
@@ -233,8 +142,8 @@ export function buildCursorLabel(
   x1: number,
   hover: HoverInfo | null,
   markers: string,
-  annotations = "",
   channels = 0,
+  voltageText: (channel: number, value: number) => string = (_, value) => value.toFixed(3),
 ): string {
   const base =
     lanes.length > 1
@@ -255,94 +164,11 @@ export function buildCursorLabel(
     parts.push(
       t("scope.view.hover", {
         channel: channelLabel(hover.channel, channels),
-        value: hover.value.toFixed(3),
+        value: voltageText(hover.channel, hover.value),
         time: formatTimeValue(hover.time, span),
       }),
     );
   }
   if (markers) parts.push(markers);
-  if (annotations) parts.push(annotations);
   return parts.join(t("common.listSeparator"));
-}
-
-export interface HitTestInput {
-  x: number;
-  y: number;
-  plotWidth: number;
-  plotHeight: number;
-  state: MeasureState;
-  laneOf: number[];
-  timeToX: (time: number, width: number) => number;
-  voltToY: (channel: number, value: number, height: number) => number;
-}
-
-export function hitTestMeasurement(input: HitTestInput): PlotHit | null {
-  const { x, y, plotWidth, plotHeight, state, laneOf, timeToX, voltToY } = input;
-  if (!(plotWidth > 0) || !(plotHeight > 0)) return null;
-  let hit: PlotHit | null = null;
-  const lineVisible = (line: CursorLine) =>
-    line.mode === "x" || line.channel < 0 || laneOf[line.channel] >= 0;
-  let best = 8.5;
-  for (let i = state.lines.length - 1; i >= 0; i--) {
-    const line = state.lines[i];
-    if (!lineVisible(line)) continue;
-    const distance =
-      line.mode === "x"
-        ? Math.abs(x - timeToX(line.time, plotWidth))
-        : Math.abs(y - voltToY(line.channel, line.value, plotHeight));
-    if (distance < best) {
-      best = distance;
-      hit = { kind: line.mode === "x" ? "xLine" : "yLine", lineId: line.id };
-    }
-  }
-  const xPts: number[] = [];
-  const yLanes: number[] = [];
-  for (const line of state.lines) {
-    if (!lineVisible(line)) continue;
-    if (line.mode === "x") xPts.push(timeToX(line.time, plotWidth));
-    else {
-      const key = laneOf[line.channel];
-      if (key >= 0 && !yLanes.includes(key)) yLanes.push(key);
-    }
-  }
-  if (xPts.length >= 2) {
-    let minX = Infinity;
-    let maxX = -Infinity;
-    for (const v of xPts) {
-      if (v < minX) minX = v;
-      if (v > maxX) maxX = v;
-    }
-    const arrowAnchor = state.arrowAnchor;
-    const arrowY =
-      arrowAnchor && laneOf[arrowAnchor.channel] >= 0
-        ? voltToY(arrowAnchor.channel, arrowAnchor.value, plotHeight)
-        : state.arrowY * plotHeight;
-    const distance = Math.abs(y - arrowY);
-    if (x >= minX - 10 && x <= maxX + 10 && distance <= 8 && distance <= best) {
-      best = distance;
-      hit = { kind: "xArrow" };
-    }
-  }
-  const arrowX = state.arrowTime !== null ? timeToX(state.arrowTime, plotWidth) : state.arrowX * plotWidth;
-  for (const laneKey of yLanes) {
-    const ys: number[] = [];
-    for (const line of state.lines) {
-      if (!lineVisible(line)) continue;
-      const key = laneOf[line.channel];
-      if (line.mode === "y" && key === laneKey) ys.push(voltToY(line.channel, line.value, plotHeight));
-    }
-    if (ys.length < 2) continue;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const v of ys) {
-      if (v < minY) minY = v;
-      if (v > maxY) maxY = v;
-    }
-    const distance = Math.abs(x - arrowX);
-    if (y >= minY - 10 && y <= maxY + 10 && distance <= 8 && distance <= best) {
-      best = distance;
-      hit = { kind: "yArrow" };
-    }
-  }
-  return hit;
 }

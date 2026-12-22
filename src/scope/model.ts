@@ -1,5 +1,6 @@
 import { store, type DatasetMeta } from "../scopeData";
 import { GUTTER, MIN_CHANNEL_ROW_HEIGHT, MIN_LANE_HEIGHT } from "./constants";
+import { laneRangeKey, type ManualRanges } from "./rangeSettings";
 import type { LaneEntry, PlotRange } from "./types";
 
 export function measureGutterWidth(names: string[]): number {
@@ -86,8 +87,21 @@ function visibleExtent(channel: number, x0: number, x1: number, m: DatasetMeta):
 
 // Default: each separate channel uses its own full min/max, kept fixed across
 // views; a merged lane uses the combined max/min of its channels. AUTO: each
-// lane fits the visible time window.
+// lane fits the visible time window. A range set by hand wins over both.
 export function computeLaneRanges(
+  m: DatasetMeta,
+  lanes: number[][],
+  autoRange: boolean,
+  range: [number, number],
+  manual: ManualRanges = {},
+): PlotRange[] {
+  return autoLaneRanges(m, lanes, autoRange, range).map((plot, lane) => {
+    const fixed = manual[laneRangeKey(lanes[lane])];
+    return fixed ? makePlotRange(fixed.min, fixed.max) : plot;
+  });
+}
+
+function autoLaneRanges(
   m: DatasetMeta,
   lanes: number[][],
   autoRange: boolean,

@@ -21,7 +21,7 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 
 ## Who is it for
 
-- **Hardware and test & measurement engineers**: inspect long multi-channel oscilloscope captures with cursors, automatic measurements, FFT and trigger search, annotate issues and put them into debug reports.
+- **Hardware and test & measurement engineers**: inspect long multi-channel oscilloscope captures with guides, automatic measurements, FFT and trigger search, put results into debug reports.
 - **Embedded engineers**: analyze SPI / I2C / UART / GPIO timing offline and compare against reference captures.
 - **Electronics students and labs**: free and cross-platform — no MATLAB license or custom plotting scripts required.
 - **Open-source tool enthusiasts**: fully local and offline, MIT licensed, easy to build and contribute to.
@@ -43,7 +43,7 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 - **Large captures stay responsive**: CSV and oscilloscope binary exports are parsed and converted off the UI thread while streaming into `.wfm`; the viewer queries only the visible time window instead of loading the whole capture.
 - **Smooth zoom and pan**: M4 min/max pyramid tiles, cached column queries and adaptive preview rendering keep interaction fluid on huge captures — tested with 4 billion samples (~80 GB CSV).
 - **Scope-style visuals**: channel count follows the imported data (up to 64 channels) with a Tektronix-inspired trace palette, theme-aware contrast, crisp trace widths and draggable stacked lanes.
-- **Complete analysis workflow**: library management, cursor measurements, automatic measurements, and right-click sketch annotations persisted per waveform file.
+- **Complete analysis workflow**: library management, automatic measurements, and named guides and measurements saved per file.
 - **English by default, bilingual UI**: switch between English and Simplified Chinese at any time; the last selected language is remembered across launches.
 
 ## Features
@@ -53,28 +53,44 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 - Multi-channel stacked lanes or merged overlay, channel count follows the imported data (up to 64 channels) with Tektronix-style color order (yellow, cyan, red, green, orange, blue, magenta), theme-aware contrast and oscilloscope-style trace widths
 - Drag channels to reorder, resize lane heights, rename channels, hide or merge channels
 - Wheel zoom, drag pan, box zoom, reset view and per-channel auto-range
+- Click a lane's top or bottom voltage to set that range by hand (Enter or click away to apply, Escape to cancel, right-click to reset); the range stays put while zooming, wins over auto-range and is saved per file, merged lanes included
+- Lane labels and live readouts show their voltage unit, chosen from the size of the range: millivolts for sub-volt signals, volts from 1 V up, µV for tiny ones; the editor takes a bare number in the lane's unit, or one with its unit typed (`5V`, `200mV`)
 - Optional display-only waveform smoothing (shape-preserving cubic interpolation passing through every sample, no peak overshoot) toggle, persisted per user
 - Disk-backed `.wfm` format with an M4 min/max pyramid and visible-window queries for large captures
-- Measurement cursor lines (X time / Y voltage) with Δt, ΔV and frequency readouts
+- Named time and voltage guides with double-headed measurement arrows between any two guides on the same axis
 - Automatic visible-range measurements: Vpp, Vmax, Vmin, Mean, RMS, AC RMS, Frequency, Duty, Period, Rise/Fall time, Pulse widths, Top/Base/Vamp, Overshoot/Preshoot and edge counts
 - Offline FFT spectrum per visible channel: Rectangular, Hann, Hamming, Blackman-Harris and Flat-top windows, Vpk / dB re 1 Vpk / PSD scales, candidate peaks, band RMS, quality warnings, peak frequency/amplitude and THD
 - Compare & report panel: side-by-side channel metrics with B−A and relative change, lightweight JSON / CSV / PNG export
 - Batch export: full-capture metrics for every library file as JSON and CSV
-- Multiple virtual math channels M and M2 with A+B, A−B, A×B, A÷B, −A, |A|, A² and A−REF operations; math values work with waveform lanes, cursors, auto measurements, FFT, trigger search and histograms
+- Multiple virtual math channels M and M2 with A+B, A−B, A×B, A÷B, −A, |A|, A² and A−REF operations; math values work with waveform lanes, guides, auto measurements, FFT, trigger search and histograms
 - Reference waveform overlay from library captures aligned by time, with reference range and channel metadata
 - Offline oscilloscope-style trigger search over the full capture: level, transition, pulse width, glitch, runt, dropout, window and slew-rate conditions, multi-channel AND/OR combinations, click-to-jump with a dashed trigger marker, plus per-channel amplitude histograms (visible or full capture)
 - Auto measurement, FFT spectrum, compare & report, trigger search, histogram and math panels can be dragged, resized, and popped out into separate native windows
-- Right-click sketch annotations: text, time range, rectangle, ellipse, arrow and freehand pen with live preview, color palette, undo, editing, deletion and per-file persistence
 - Library management: rename, delete, upload time, tags and remarks persisted locally
+- Folder management: organize captures in folders stored in a SQLite catalog (`.waveforms/library.sqlite3`); create, rename, nest and delete folders, drag files or whole folders in the tree to move them, upload into the selected folder, and drag captures straight from the file manager into the window (desktop and web); unorganized files live in the default folder and existing libraries are adopted as-is
 - English and Simplified Chinese UI via NSH's official `nsh/i18n` and `locales/`; English is the default and the last language choice is persisted
 - Light/dark/system appearance with persistent channel and display settings
+
+## Guides and measurements
+
+1. Right-click the plot to add an X (time) or Y (voltage) guide. Drag its line or label to move it. Right-click to rename it or enter a voltage such as `250 mV`. Bare numbers use the lane’s unit.
+2. Adding or dragging X is magnetic only: when a crossing (a Y guide meeting a waveform, interpolated between raw samples) or a sample sits within about 22 px of the pointer, the guide snaps to it; anywhere else it parks exactly where dropped, at any position. Hold Alt (Option on Mac) to consider samples only.
+3. Right-click a guide, choose **Add measurement**, then the plot itself completes it: a dashed rubber band with a live Δt/ΔV readout follows the pointer, nearby target guides highlight, and a click finishes the pair. Clicking empty space creates the second guide right there and measures to it, so two guides never have to exist beforehand. Right-click cancels; the guides panel offers the same pairing for pointer-free workflows.
+4. The default order is right minus left or high minus low. Right-click an arrow to fix or reverse the operands for signed readings. Drag the arrow or its label to reposition it.
+5. Colors are assigned automatically: each measurement takes the next hue from a six-color palette, and its two guides plus its arrow all wear that color, so a pair reads as one unit; unmeasured guides keep the axis hues (cyan for time, orange for voltage). Both are editable: open a guide's editor (or a measurement's color dot) to pick any of the eight swatches, or **Auto** to return to the automatic assignment; manual picks keep their own light/dark variants.
+6. Right-click **Guides and measurements** to manage all lines. Zoom, pan and reset preserve data coordinates. Removing a guide removes only the measurements referencing it.
+7. Click a name in **Guides and measurements** to jump there: a time guide opens a readable window (10% of the capture) centered on it, a measurement zooms to frame both of its guides, and a voltage guide flashes in place.
+8. **Pin measurements** (`F`). After measuring, drag around both arrowheads or a free guide label and release. Pinned guides and readings stay inside the frame and are excluded from outside snapping and pairing. Measurements spanning the frame keep their original endpoints. Shared guides get independent copies inside the frame.
+9. Double-click inside a frame to edit guides and arrows or drag its corners. Press `Esc` or click outside to finish. Right-click to rename, hide the border or measurements, unpin, or delete the group. In **Guides and measurements**, click a group name to jump to it or show a hidden group.
+
+![Time and voltage measurements spanning other guides](docs/sop/guides.jpg)
 
 ## How it works
 
 - **Native ingestion & storage** (`ext/waveform-viewer-native`): Rust detects the capture format and streams calibrated samples into a `.wfm` intermediate file with a header, bounded chunk storage and per-channel M4 min/max pyramid levels.
 - **Visible-window queries**: the TSX viewer asks Rust for aggregated min/max columns for the current time range and lane width, keeping memory bounded even for multi-gigabyte captures.
-- **Canvas renderer** (`src/ScopeChart.tsx`, `src/scope/`): cached tiles, adaptive preview during gestures, channel lanes/axes and annotation overlays are drawn on Canvas for smooth zooming and panning.
-- **Persistence**: channel names, layout settings, annotations, library metadata and language preference are stored locally.
+- **Canvas renderer** (`src/ScopeChart.tsx`, `src/scope/`): cached tiles, adaptive preview during gestures, channel lanes/axes and guide overlays are drawn on Canvas for smooth zooming and panning.
+- **Persistence**: channel names, layout settings, guides and measurements, library metadata and language preference are stored locally.
 
 ## Download
 
@@ -164,7 +180,7 @@ See the [NSH installation and packaging docs](https://nsh.dev/docs/installation)
 ```text
 App.tsx                         native desktop app entry
 AppWeb.tsx                      NSH web app entry
-src/                            TSX modules (viewer, library, rendering, annotations, web/native backends)
+src/                            TSX modules (viewer, library, rendering, guides, web/native backends)
 server/                         Rust/Axum HTTP backend for the web build
 Dockerfile                      multi-stage web image (NSH static frontend + Rust backend)
 docker-compose.yml              local web container compose file

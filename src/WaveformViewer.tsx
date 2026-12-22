@@ -2,7 +2,6 @@ import { colorScheme, computed, createMotion, effect, LayoutAnimation, motions, 
 import { Input } from "nsh/base";
 import type { MenuItem } from "nsh/desktop";
 import { t } from "nsh/i18n";
-import { AnnotationEditor } from "./AnnotationEditor";
 import { ThemeToggle } from "./appearance";
 import { ScopeChart } from "./ScopeChart";
 import { ContextMenuHost, openContextMenu } from "./ui/ContextMenu";
@@ -15,7 +14,6 @@ import {
   channelColor,
   channelIds,
   channelLabel,
-  emptyMeasureState,
   ensureLoaded,
   loadError,
   mathChannelIndex,
@@ -24,22 +22,9 @@ import {
   referenceState,
   refreshVirtualRanges,
   totalChannelCount,
-  type AnnotationAnchor,
-  type AnnotationDrawTool,
-  type AnnotationShapeDraft,
-  type AnnotationState,
   type MathConfig,
-  type MeasureState,
   type ReferenceState,
-  type WaveAnnotation,
 } from "./scopeData";
-import {
-  ANNOTATION_COLORS,
-  annotationStorageKey,
-  emptyAnnotationState,
-  parseAnnotationState,
-  serializeAnnotationState,
-} from "./scope/annotations";
 import {
   AUTO_RANGE_KEY,
   CHANNEL_NAMES_KEY,
@@ -50,12 +35,11 @@ import {
   segmentedStyle,
 } from "./viewer/config";
 import {
-  type AnnotationDraft,
-  createPointDraft,
-  createShapeDraft,
-  draftFromAnnotation,
-  validateAnnotationDraft,
-} from "./viewer/annotationDraft";
+  parseManualRanges,
+  rangeStorageKey,
+  serializeManualRanges,
+  type ManualRanges,
+} from "./scope/rangeSettings";
 import {
   activeWeightSum,
   countMergeGroups,
@@ -79,14 +63,6 @@ export function WaveformViewer(props: {
   const heights = signal<number[]>([]);
   const fitUnits = signal<number>(0);
   const view = signal<[number, number] | null>(null);
-  const measurement = signal<MeasureState>(emptyMeasureState());
-  const annotations = signal<AnnotationState>(emptyAnnotationState());
-  const annotationsOpen = signal(false);
-  const annotationDraft = signal<AnnotationDraft | null>(null);
-  const annotationError = signal<string | null>(null);
-  const annotationTool = signal<AnnotationDrawTool | null>(null);
-  let annotationLoadSeq = 0;
-  let annotationTouched = false;
   const visibleChannels = signal<boolean[]>([]);
   const mergeMode = signal(false);
   const mergeSelection = signal<number[]>([]);
@@ -102,6 +78,11 @@ export function WaveformViewer(props: {
   const autoRange = signal(false);
   const smooth = signal(false);
   const boxZoom = signal(false);
+  const pinMode = signal(false);
+  // Voltage ranges set by hand, saved per waveform file.
+  const manualRanges = signal<ManualRanges>({});
+  let rangeLoadSeq = 0;
+  let rangesTouched = false;
   const statsOpen = signal(false);
   const spectrumOpen = signal(false);
   const reportOpen = signal(false);
@@ -115,17 +96,16 @@ export function WaveformViewer(props: {
   const activeMathSlot = signal(0);
   const mergeMotion = createMotion({ initial: { opacity: 0, translateY: -8 } });
   const renameMotion = createMotion({ initial: { opacity: 0, translateY: -8 } });
-  const annotationMotion = createMotion({ initial: { opacity: 0, translateY: -8 } });
 
   void ensureLoaded(props.path);
 
   effect(() => {
-    const key = annotationStorageKey(props.path);
-    const seq = ++annotationLoadSeq;
+    const key = rangeStorageKey(props.path);
+    const seq = ++rangeLoadSeq;
     void Storage.getItem(key)
       .then((raw) => {
-        if (seq !== annotationLoadSeq || annotationTouched) return;
-        annotations.set(parseAnnotationState(raw));
+        if (seq !== rangeLoadSeq || rangesTouched) return;
+        manualRanges.set(parseManualRanges(raw));
       })
       .catch(() => {});
   });
@@ -406,6 +386,12 @@ export function WaveformViewer(props: {
     void Storage.setItem(SMOOTH_KEY, next ? "1" : "0").catch(() => {});
   };
 
+  const setManualRanges = (next: ManualRanges) => {
+    rangesTouched = true;
+    manualRanges.set(next);
+    void Storage.setItem(rangeStorageKey(props.path), serializeManualRanges(next)).catch(() => {});
+  };
+
   const toggleMergeMode = () => {
     if (mergeMode()) {
       cancelMerge();
@@ -420,90 +406,6 @@ export function WaveformViewer(props: {
   const cancelMerge = () => {
     mergeMode.set(false);
     mergeSelection.set([]);
-  };
-
-  const commitAnnotations = (next: AnnotationState) => {
-    annotationTouched = true;
-    annotations.set(next);
-    void Storage.setItem(annotationStorageKey(props.path), serializeAnnotationState(next)).catch(() => {});
-  };
-
-  const updateAnnotationDraft = (patch: Partial<AnnotationDraft>) => {
-    annotationError.set(null);
-    annotationDraft.update((draft) => (draft ? { ...draft, ...patch } : draft));
-  };
-
-  const nextAnnotationColor = () =>
-    ANNOTATION_COLORS[annotations().items.length % ANNOTATION_COLORS.length] ?? ANNOTATION_COLORS[0];
-
-  const beginAnnotationDraft = (draft: AnnotationDraft) => {
-    annotationError.set(null);
-    annotationTool.set(null);
-    annotationMotion.reset();
-    annotationDraft.set(draft);
-    void annotationMotion.play({ ...motions.fadeInUp, duration: 180 });
-  };
-
-  const openAnnotationEditor = (
-    time: number,
-    endTime: number | null = null,
-    labelFy: number | null = null,
-    labelAnchor: AnnotationAnchor | null = null,
-  ) => {
-    beginAnnotationDraft(createPointDraft(time, endTime, labelFy, labelAnchor, nextAnnotationColor()));
-  };
-
-  const openShapeAnnotationEditor = (draft: AnnotationShapeDraft) => {
-    beginAnnotationDraft(createShapeDraft(draft, nextAnnotationColor()));
-  };
-
-  const editAnnotation = (id: number) => {
-    const item = annotations().items.find((annotation) => annotation.id === id);
-    if (!item) return;
-    beginAnnotationDraft(draftFromAnnotation(item));
-  };
-
-  const deleteAnnotation = (id: number) => {
-    const state = annotations();
-    commitAnnotations({
-      items: state.items.filter((annotation) => annotation.id !== id),
-      nextId: state.nextId,
-    });
-    if (annotationDraft()?.id === id) {
-      annotationDraft.set(null);
-      annotationError.set(null);
-    }
-  };
-
-  const clearAnnotations = () => {
-    commitAnnotations(emptyAnnotationState());
-    annotationDraft.set(null);
-    annotationError.set(null);
-  };
-
-  const saveAnnotationDraft = () => {
-    const draft = annotationDraft();
-    if (!draft) return;
-    const result = validateAnnotationDraft(draft, meta()?.span ?? null);
-    if (!result.ok) {
-      annotationError.set(t(result.error));
-      return;
-    }
-    const data = result.data;
-    const state = annotations();
-    if (draft.id !== null) {
-      commitAnnotations({
-        items: state.items.map((annotation) =>
-          annotation.id === draft.id ? { ...annotation, ...data } : annotation,
-        ),
-        nextId: state.nextId,
-      });
-    } else {
-      const item: WaveAnnotation = { id: state.nextId, ...data };
-      commitAnnotations({ items: [...state.items, item], nextId: state.nextId + 1 });
-    }
-    annotationDraft.set(null);
-    annotationError.set(null);
   };
 
   const toggleMergeChannel = (index: number) => {
@@ -683,7 +585,7 @@ export function WaveformViewer(props: {
               accessibilityLabel={boxZoom() ? t("viewer.boxZoomExit") : t("viewer.boxZoomStart")}
               accessibilityState={{ selected: boxZoom() }}
               tooltip={<Hint label={boxZoom() ? t("viewer.boxZoomExit") : t("viewer.boxZoomStart")} />}
-              onPress={() => boxZoom.set(!boxZoom())}
+              onPress={() => { pinMode.set(false); boxZoom.set(!boxZoom()); }}
               style={{
                 ...iconButtonStyle,
                 cursor: "pointer",
@@ -703,6 +605,23 @@ export function WaveformViewer(props: {
             </View>
             <View
               role="button"
+              testID="pin-measurements"
+              accessibilityLabel={pinMode() ? t("frame.exit") : t("frame.start")}
+              accessibilityState={{ selected: pinMode() }}
+              tooltip={<Hint label={pinMode() ? t("frame.exit") : t("frame.start")} />}
+              onPress={() => { boxZoom.set(false); pinMode.set(!pinMode()); }}
+              style={{
+                ...iconButtonStyle, cursor: "pointer", borderWidth: 1,
+                borderColor: pinMode() ? "#3b82f6" : "rgba(127,127,127,0.18)",
+                backgroundColor: pinMode() ? "#3b82f6" : "rgba(127,127,127,0.08)",
+              }}
+              hoverStyle={{ backgroundColor: pinMode() ? "#2563eb" : "rgba(127,127,127,0.16)" }}
+              activeStyle={{ opacity: 0.72 }}
+            >
+              <Icon name="pin" size={16} color={pinMode() ? "inverse" : "foreground"} />
+            </View>
+            <View
+              role="button"
               testID="stats-toggle"
               accessibilityLabel={statsOpen() ? t("viewer.hideStats") : t("viewer.showStats")}
               accessibilityState={{ selected: statsOpen() }}
@@ -716,8 +635,6 @@ export function WaveformViewer(props: {
                   triggerOpen.set(false);
                   histogramOpen.set(false);
                   mathPanelOpen.set(false);
-                  annotationsOpen.set(false);
-                  annotationTool.set(null);
                 }
               }}
               style={{
@@ -752,8 +669,6 @@ export function WaveformViewer(props: {
                   triggerOpen.set(false);
                   histogramOpen.set(false);
                   mathPanelOpen.set(false);
-                  annotationsOpen.set(false);
-                  annotationTool.set(null);
                 }
               }}
               style={{
@@ -788,8 +703,6 @@ export function WaveformViewer(props: {
                   triggerOpen.set(false);
                   histogramOpen.set(false);
                   mathPanelOpen.set(false);
-                  annotationsOpen.set(false);
-                  annotationTool.set(null);
                 }
               }}
               style={{
@@ -824,8 +737,6 @@ export function WaveformViewer(props: {
                   reportOpen.set(false);
                   histogramOpen.set(false);
                   mathPanelOpen.set(false);
-                  annotationsOpen.set(false);
-                  annotationTool.set(null);
                 }
               }}
               style={{
@@ -860,8 +771,6 @@ export function WaveformViewer(props: {
                   reportOpen.set(false);
                   triggerOpen.set(false);
                   mathPanelOpen.set(false);
-                  annotationsOpen.set(false);
-                  annotationTool.set(null);
                 }
               }}
               style={{
@@ -896,8 +805,6 @@ export function WaveformViewer(props: {
                   reportOpen.set(false);
                   triggerOpen.set(false);
                   histogramOpen.set(false);
-                  annotationsOpen.set(false);
-                  annotationTool.set(null);
                 }
               }}
               style={{
@@ -924,9 +831,8 @@ export function WaveformViewer(props: {
               tooltip={<Hint label={t("viewer.resetView")} />}
               onPress={() => {
                 view.set(null);
-                measurement.set(emptyMeasureState());
                 boxZoom.set(false);
-                annotationTool.set(null);
+                pinMode.set(false);
               }}
               style={{
                 ...iconButtonStyle,
@@ -1305,18 +1211,6 @@ export function WaveformViewer(props: {
           </View>
         </If>
 
-        <AnnotationEditor
-          draft={annotationDraft}
-          error={annotationError}
-          style={annotationMotion.style}
-          onChange={updateAnnotationDraft}
-          onSave={saveAnnotationDraft}
-          onCancel={() => {
-            annotationDraft.set(null);
-            annotationError.set(null);
-          }}
-        />
-
         <If
           when={meta()}
           else={
@@ -1334,18 +1228,11 @@ export function WaveformViewer(props: {
             fitUnits={fitUnits}
             channelNames={displayChannelNames}
             view={view}
-            measurement={measurement}
-            annotations={annotations}
-            annotationsOpen={annotationsOpen}
-            onAddAnnotation={openAnnotationEditor}
-            onAddShapeAnnotation={openShapeAnnotationEditor}
-            onEditAnnotation={editAnnotation}
-            onDeleteAnnotation={deleteAnnotation}
-            onClearAnnotations={clearAnnotations}
+            path={props.path}
             autoRange={autoRange}
             smooth={smooth}
-            annotationTool={annotationTool}
             boxZoom={boxZoom}
+            pinMode={pinMode}
             showStats={statsOpen}
             showSpectrum={spectrumOpen}
             showReport={reportOpen}
@@ -1365,6 +1252,8 @@ export function WaveformViewer(props: {
             onActiveMathSlotChange={(slot) => activeMathSlot.set(slot)}
             onMathSlotChange={updateMathSlot}
             onReferenceChange={updateReference}
+            manualRanges={manualRanges}
+            onManualRangesChange={setManualRanges}
           />
         </If>
         <ContextMenuHost />

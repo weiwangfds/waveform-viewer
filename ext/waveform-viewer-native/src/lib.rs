@@ -13,6 +13,8 @@ async fn blocking<R>(f: impl FnOnce() -> R) -> Result<R, String> {
     Ok(f())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod catalog;
 pub mod wave;
 pub use wave::WaveFile;
 
@@ -80,6 +82,17 @@ pub struct WaveFiles;
 
 #[module]
 impl WaveFiles {
+    /// Runs a folder operation in the SQLite catalog of the active library.
+    pub async fn library_folders(root: String, request: String) -> Result<String, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return blocking(move || {
+            let command = serde_json::from_str(&request).map_err(|e| e.to_string())?;
+            catalog::execute(std::path::Path::new(&root), command).map(|data| data.to_string())
+        }).await.map_err(|error| error.to_string())?;
+        #[cfg(target_arch = "wasm32")]
+        Err("Use the web library service".into())
+    }
+
     /// Writes bytes to a file, creating its parent directories.
     pub async fn save_file(path: String, data: Vec<u8>) -> Result<(), String> {
         blocking(move || -> Result<(), String> {

@@ -2013,3 +2013,31 @@ const CHANNELS: usize = 7;
         let _ = fs::remove_file(csv);
         let _ = fs::remove_file(wfm);
     }
+
+#[test]
+fn guide_snaps_use_real_timestamps_and_nearest_visible_intersection() {
+    let csv = temp_file("guides.csv");
+    let wfm = temp_file("guides.wfm");
+    let mut rows = String::from("0,0,4\n0.000001,4,0\n0.000004,0,4\n");
+    for i in 5..1000 {
+        rows.push_str(&format!("{},0,4\n", i as f64 * 1e-6));
+    }
+    rows.push_str("0.001,4,0\n");
+    fs::write(&csv, rows).unwrap();
+    WaveFile::convert_wave_sync(csv.to_str().unwrap(), wfm.to_str().unwrap()).unwrap();
+    let mut wave = WaveFile::open_sync(wfm.to_str().unwrap().into()).unwrap();
+    let mut check = |time, left, right, levels: &[f64], expected: f64, target| {
+        let snap = wave.snap_sync(time, left, right, levels).unwrap();
+        assert!((snap[0] - expected).abs() < 1e-7, "{snap:?} expected {expected}");
+        assert_eq!(snap[1], target);
+    };
+    check(2.8, 0., 1000., &[], 4., -1.);
+    check(2.8, 0., 1000., &[0., 2., 1., 2.5], 2.875, 1.);
+    check(2.8, 2.7, 5., &[0., 2.], 4., -1.);
+    check(3.1, 0., 1000., &[0., 9.], 4., -1.);
+    check(10., 0., 1000., &[0., 2.], 2.5, 0.);
+    check(510., 0., 1000., &[0., 2.], 999.5, 0.);
+    check(10.4, 0., 1000., &[0., 0.], 10.4, 0.);
+    fs::remove_file(csv).unwrap();
+    fs::remove_file(wfm).unwrap();
+}

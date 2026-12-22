@@ -1,5 +1,6 @@
 export const GUTTER = 132;
-export const Y_AXIS = 52;
+// Wide enough for a hand-set or tiny range's label ("−62.6 mV") and the editor with its unit.
+export const Y_AXIS = 62;
 export const AXIS_HEIGHT = 28;
 export const HIT_PIXELS = 10;
 export const MIN_LANE_HEIGHT = 48;
