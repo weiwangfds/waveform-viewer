@@ -1076,6 +1076,8 @@ async fn trace_file(
 
 #[derive(Deserialize)]
 struct StatsRequest {
+    #[serde(default)]
+    options: Vec<f64>,
     channels: Vec<f64>,
     x0: f64,
     x1: f64,
@@ -1095,13 +1097,14 @@ async fn stats_file(
 ) -> ApiResult<NumbersResponse> {
     let name = sanitize_id(&raw_name)?;
     let StatsRequest {
+        options,
         channels,
         x0,
         x1,
         config,
     } = request;
     let values = blocked(state, name, config, move |wave, _, _| {
-        wave.stats_channels_sync(&channels, x0, x1)
+        wave.configured_stats_sync(&channels, x0, x1, &options)
     })
     .await?;
     Ok(Json(NumbersResponse { values }))
@@ -1139,6 +1142,7 @@ async fn spectrum_file(
 
 #[derive(Deserialize)]
 struct TriggerRequest {
+    page: Option<usize>,
     conditions: Vec<f64>,
     logic: f64,
     x0: f64,
@@ -1154,6 +1158,7 @@ async fn trigger_file(
 ) -> ApiResult<NumbersResponse> {
     let name = sanitize_id(&raw_name)?;
     let TriggerRequest {
+        page,
         conditions,
         logic,
         x0,
@@ -1161,7 +1166,10 @@ async fn trigger_file(
         config,
     } = request;
     let values = blocked(state, name, config, move |wave, _, _| {
-        wave.trigger_search_sync(&conditions, logic, x0, x1)
+        match page {
+            Some(index) => wave.trigger_page_sync(&conditions, logic, x0, x1, index),
+            None => wave.trigger_search_sync(&conditions, logic, x0, x1),
+        }
     })
     .await?;
     Ok(Json(NumbersResponse { values }))

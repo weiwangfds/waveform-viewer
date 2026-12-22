@@ -2,10 +2,13 @@ import { computed, Scroll, signal, Text, token, View, type Accessor, type Signal
 import { Input } from "nsh/base";
 import { isDark, type ChartTheme } from "nsh-o11y";
 import { t } from "nsh/i18n";
-import { channelLabel } from "./scopeData";
+import { channelLabel, meta } from "./scopeData";
 import { FloatingPanel, type FloatingPanelBounds } from "./FloatingPanel";
 import {
   COLOR_CHOICES,
+  linkLabel,
+  deleteGuideLabel,
+  parseGuideTime,
   dimensionInk,
   dimensionText,
   guideInk,
@@ -23,7 +26,7 @@ import { Hint, Icon } from "./ui/Icon";
 export type GuidePanelMode =
   | { kind: "list" }
   | { kind: "edit"; id: number }
-  | { kind: "pair"; id: number; at?: { x: number; y: number } }
+  | { kind: "pair"; id: number; quick?: boolean; at?: { x: number; y: number } }
   | { kind: "dimColor"; id: number };
 
 interface GuidePanelProps {
@@ -39,8 +42,12 @@ interface GuidePanelProps {
   theme: Accessor<ChartTheme>;
   unit: (channel: number) => VoltageUnit;
   voltage: (channel: number, value: number) => string;
-  onEdit: (line: Guide) => void;
+  onLink: (id: number) => void;
+  onEdit: (line: Guide) => boolean;
   onPair: (a: Guide, b: Guide) => void;
+  onHistory: (redo: boolean) => void;
+  canUndo: Accessor<boolean>;
+  canRedo: Accessor<boolean>;
   onRemove: (id: number) => void;
   onOrder: (id: number, order: "auto" | "reverse") => void;
   /** Clicking a name jumps the view: X lines navigate and zoom, Y lines highlight. */
@@ -117,7 +124,7 @@ function GuideRow(props: { line: Guide; panel: GuidePanelProps; dark: () => bool
         </If>
         <Action id={`guide-edit-${line.id}`} icon="rename" title={t("guide.edit", { name: line.label })}
           onPress={() => props.panel.mode.set({ kind: "edit", id: line.id })} />
-        <Action id={`guide-delete-${line.id}`} icon="trash" title={t("common.delete")}
+        <Action id={`guide-delete-${line.id}`} icon="trash" title={deleteGuideLabel(props.panel.state(), line)}
           onPress={() => props.panel.onRemove(line.id)} />
       </If>
     </View>
@@ -144,7 +151,7 @@ function DimensionRow(props: { d: Dimension; panel: GuidePanelProps; dark: () =>
         activeStyle={{ opacity: 0.75 }}
       >
         <Text style={{ fontSize: 11, fontWeight: "600", color: token("foreground") }}>
-          {dimensionText(props.panel.state().lines, d)}
+          {dimensionText(props.panel.state().lines, d, true)}
         </Text>
       </View>
       <View
@@ -161,6 +168,10 @@ function DimensionRow(props: { d: Dimension; panel: GuidePanelProps; dark: () =>
         hoverStyle={{ opacity: 0.85 }}
         activeStyle={{ opacity: 0.7 }}
       />
+      <If when={d.anchor.channel >= 0}>
+        <Action id={`dimension-link-${d.id}`} title={linkLabel(props.panel.state(), d)} symbol="⇆"
+          primary={d.linked} onPress={() => props.panel.onLink(d.id)} />
+      </If>
       <If when={!d.auto}>
         <Action id={`dimension-auto-${d.id}`} title={t("guide.auto")} onPress={() => props.panel.onOrder(d.id, "auto")} />
       </If>
@@ -227,7 +238,7 @@ function ColorRow(props: {
   );
 }
 
-function Action(props: { id: string; title: string; onPress: () => void; primary?: boolean; icon?: "trash" | "rename" }) {
+function Action(props: { id: string; title: string; onPress: () => void; primary?: boolean; symbol?: string; icon?: "trash" | "rename" }) {
   return (
     <View role="button" testID={props.id} accessibilityLabel={props.title} onPress={props.onPress}
       tooltip={<Hint label={props.title} />}
@@ -240,7 +251,7 @@ function Action(props: { id: string; title: string; onPress: () => void; primary
     >
       {props.icon ? <Icon name={props.icon} size={13} /> :
         <Text style={{ fontSize: 11, fontWeight: "600", color: props.primary ? "#fff" : token("foreground") }}>
-          {props.title}
+          {props.symbol ?? props.title}
         </Text>}
     </View>
   );
@@ -250,7 +261,7 @@ function GuideEditor(props: { line: Guide; panel: GuidePanelProps; dark: () => b
   const line = props.line;
   const name = signal(line.label);
   const unit = props.panel.unit(line.channel);
-  const initial = String(Number((line.value / unit.scale).toPrecision(12)));
+  const initial = line.axis === "x" ? String(line.value) : String(Number((line.value / unit.scale).toPrecision(12)));
   const draft = signal(initial);
   const error = signal("");
   const save = () => {
@@ -261,12 +272,15 @@ function GuideEditor(props: { line: Guide; panel: GuidePanelProps; dark: () => b
     }
     const current = props.panel.state().lines.find(l => l.id === line.id);
     if (!current) return;
-    const value = line.axis === "x" || draft() === initial ? current.value : parseRangeValue(draft(), unit);
+    const value = draft() === initial ? current.value : line.axis === "x"
+      ? parseGuideTime(draft(), meta()?.span ?? 0) : parseRangeValue(draft(), unit);
     if (value === null || !Number.isFinite(value)) {
-      error.set(t("guide.invalidVoltage"));
+      error.set(t(line.axis === "x" ? "guide.invalidTime" : "guide.invalidVoltage"));
       return;
     }
-    props.panel.onEdit({ ...current, label, value });
+    if (!props.panel.onEdit({ ...current, label, value, crossing: value === current.value ? current.crossing : undefined })) {
+      error.set(t("guide.linkBounds"));
+    }
   };
   const field = {
     height: 30, fontSize: 13, paddingLeft: 8, paddingRight: 8, borderRadius: 5,
@@ -278,6 +292,11 @@ function GuideEditor(props: { line: Guide; panel: GuidePanelProps; dark: () => b
       <Text style={{ fontSize: 11, color: token("muted-foreground") }}>{t("guide.name")}</Text>
       <Input testID="guide-name" value={name()} autoFocus selectTextOnFocus onChange={e => name.set(e.value)}
         onSubmit={save} style={field} />
+      <If when={line.axis === "x"}>
+        <Text style={mutedStyle}>{t("guide.time", { span: String(meta()?.span ?? 0) })}</Text>
+        <Input testID="guide-time" value={draft()} selectTextOnFocus onChange={e => draft.set(e.value)}
+          onSubmit={save} style={field} />
+      </If>
       <If when={line.axis === "y"}>
         <Text style={{ fontSize: 11, color: token("muted-foreground") }}>
           {t("guide.voltage", { unit: unit.suffix, channel: channelLabel(line.channel, props.panel.channels()) })}
@@ -316,7 +335,7 @@ function FrameRow(props: { frame: Accessor<GuideFrame>; panel: GuidePanelProps }
   const readings = computed(() => {
     const items = inFrame(panel.allGuides(), id);
     return [
-      ...items.dimensions.map(d => dimensionText(items.lines, d)),
+      ...items.dimensions.map(d => dimensionText(items.lines, d, true)),
       ...items.lines.filter(l => !items.dimensions.some(d => d.a === l.id || d.b === l.id))
         .map(l => l.label + "  " + guideValue(l, panel.voltage)),
     ].join("\n");
@@ -356,6 +375,10 @@ export function GuidePanel(props: GuidePanelProps) {
     return mode && mode.kind !== "list" ? props.state().lines.find(line => line.id === mode.id) : undefined;
   });
   const pairing = () => props.mode()?.kind === "pair";
+  const open = () => {
+    const mode = props.mode();
+    return !!mode && !(mode.kind === "pair" && mode.quick);
+  };
   const candidates = computed(() => {
     const source = selected();
     return props.state().lines.filter(line =>
@@ -376,9 +399,19 @@ export function GuidePanel(props: GuidePanelProps) {
   };
   const muted = { fontSize: 11, color: token("muted-foreground"), lineHeight: 17 };
   return (
-    <FloatingPanel open={() => !!props.mode()} testID="guide-panel" title={t("guide.title")}
+    <FloatingPanel open={open} testID="guide-panel" title={t("guide.title")}
       container={props.container} defaultWidth={365} defaultHeight={452} minWidth={310} minHeight={190}
-      headerExtra={() => <Action id="guide-close" title={t("guide.close")} onPress={() => props.mode.set(null)} />}
+      headerExtra={() => (
+        <View style={{ flexDirection: "row", gap: 4 }}>
+          <If when={props.mode()?.kind === "list" && props.canUndo()}>
+            <Action id="guide-undo" title={t("guide.undo")} symbol="↶" onPress={() => props.onHistory(false)} />
+          </If>
+          <If when={props.mode()?.kind === "list" && props.canRedo()}>
+            <Action id="guide-redo" title={t("guide.redo")} symbol="↷" onPress={() => props.onHistory(true)} />
+          </If>
+          <Action id="guide-close" title={t("guide.close")} onPress={() => props.mode.set(null)} />
+        </View>
+      )}
       content={() => (
         <Scroll style={{ flex: 1 }}>
           <View style={{ gap: 5, paddingRight: 3 }}>

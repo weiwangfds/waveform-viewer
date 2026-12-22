@@ -47,20 +47,14 @@ pub(super) fn idle_gap_flags(gaps: &[f64], factor: f64) -> Vec<bool> {
     flags
 }
 
-/// Periods between consecutive rising timestamps, excluding idle gaps.
-pub(super) fn active_rising_periods(times: &[f64]) -> Vec<f64> {
-    if times.len() < 2 {
-        return Vec::new();
-    }
-    let periods: Vec<f64> = times
-        .windows(2)
-        .map(|pair| pair[1] - pair[0])
-        .collect();
+/// Index and duration of each complete cycle, excluding idle gaps.
+pub(super) fn active_periods(times: &[f64]) -> impl Iterator<Item = (usize, f64)> + use<> {
+    let periods: Vec<f64> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
     let flags = idle_gap_flags(&periods, IDLE_FACTOR);
     periods
         .into_iter()
         .zip(flags)
-        .filter(|(period, idle)| period.is_finite() && *period > 0.0 && !*idle)
-        .map(|(period, _)| period)
-        .collect()
+        .enumerate()
+        .filter(|(_, (period, idle))| period.is_finite() && *period > 0.0 && !*idle)
+        .map(|(index, (period, _))| (index, period))
 }

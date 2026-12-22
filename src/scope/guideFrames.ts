@@ -84,7 +84,9 @@ export function releaseFrame(state: GuideState, frame: number, deleting = false)
   const rejoin = new Map<number, number>();
   for (const l of members) {
     const original = lines.find(o => o.id === l.copiedFrom && o.frame === undefined);
-    if (original && original.value === l.value && original.axis === l.axis &&
+    const linked = state.dimensions.some(d => d.linked &&
+      [d.a, d.b].some(key => key === l.id || key === original?.id));
+    if (!linked && original && original.value === l.value && original.axis === l.axis &&
         original.channel === l.channel && original.label === l.label && original.color === l.color) {
       rejoin.set(l.id, original.id);
       continue;

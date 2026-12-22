@@ -1,3 +1,4 @@
+import { GateSwitch, type GateBinding } from "./MeasurementControls";
 import { Canvas, computed, effect, signal, Text, token, View, type Accessor } from "nsh";
 import { Window } from "nsh/desktop";
 import { Input } from "nsh/base";
@@ -32,6 +33,7 @@ const WINDOW_ID = "spectrum-popout";
 export interface SpectrumPanelProps {
   open: Accessor<boolean>;
   mode?: "overlay" | "window";
+  gate: GateBinding;
   range: Accessor<[number, number]>;
   visibleChannels: Accessor<boolean[]>;
   theme: Accessor<ChartTheme>;
@@ -76,7 +78,7 @@ export function SpectrumPanel(props: SpectrumPanelProps) {
   });
   const request = computed<SpectrumRequest | null>(() => {
     if (props.mode !== "window" && !props.open()) return null;
-    const [x0, x1] = props.range();
+    const [x0, x1] = props.gate.follow() ? props.gate.range() ?? [0, 0] : props.range();
     if (!(x1 > x0)) return null;
     const ch = activeChannel();
     const win = windowId();
@@ -206,7 +208,8 @@ export function SpectrumPanel(props: SpectrumPanelProps) {
 
   const summary = computed(() => {
     const v = view();
-    if (!v || v.loading) return t("scope.calculating");
+    if (!v) return "—";
+    if (v.loading) return data()?.key === v.job.key ? t("measure.shortRange") : t("scope.calculating");
     return `${t("scope.spectrumPeak")} ${formatFrequencyHz(v.peakHz)} · ${
       Number.isFinite(v.peakAmp) ? formatAmplitude(v.peakAmp, "Vpk") : "—"
     } · THD ${Number.isFinite(v.thd) ? `${v.thd.toFixed(2)}%` : "—"}`;
@@ -231,6 +234,7 @@ export function SpectrumPanel(props: SpectrumPanelProps) {
             open={props.open}
             mode="window"
             range={props.range}
+            gate={props.gate}
             visibleChannels={props.visibleChannels}
             theme={props.theme}
             container={props.container}
@@ -273,6 +277,7 @@ export function SpectrumPanel(props: SpectrumPanelProps) {
       onPopout={props.mode === "window" ? undefined : openInWindow}
       content={() => (
         <View style={{ flex: 1, minHeight: 0, flexDirection: "column", gap: 6 }}>
+          <GateSwitch binding={props.gate} id="spectrum-follow" />
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
             <Text class="text-muted-foreground" style={{ fontSize: 10, color: token("muted-foreground") }}>
               {t("viewer.channels")}

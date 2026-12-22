@@ -79,6 +79,7 @@ export function WaveformViewer(props: {
   const smooth = signal(false);
   const boxZoom = signal(false);
   const pinMode = signal(false);
+  const annotate = signal(false);
   // Voltage ranges set by hand, saved per waveform file.
   const manualRanges = signal<ManualRanges>({});
   let rangeLoadSeq = 0;
@@ -585,7 +586,7 @@ export function WaveformViewer(props: {
               accessibilityLabel={boxZoom() ? t("viewer.boxZoomExit") : t("viewer.boxZoomStart")}
               accessibilityState={{ selected: boxZoom() }}
               tooltip={<Hint label={boxZoom() ? t("viewer.boxZoomExit") : t("viewer.boxZoomStart")} />}
-              onPress={() => { pinMode.set(false); boxZoom.set(!boxZoom()); }}
+              onPress={() => { annotate.set(false); pinMode.set(false); boxZoom.set(!boxZoom()); }}
               style={{
                 ...iconButtonStyle,
                 cursor: "pointer",
@@ -609,7 +610,7 @@ export function WaveformViewer(props: {
               accessibilityLabel={pinMode() ? t("frame.exit") : t("frame.start")}
               accessibilityState={{ selected: pinMode() }}
               tooltip={<Hint label={pinMode() ? t("frame.exit") : t("frame.start")} />}
-              onPress={() => { boxZoom.set(false); pinMode.set(!pinMode()); }}
+              onPress={() => { annotate.set(false); boxZoom.set(false); pinMode.set(!pinMode()); }}
               style={{
                 ...iconButtonStyle, cursor: "pointer", borderWidth: 1,
                 borderColor: pinMode() ? "#3b82f6" : "rgba(127,127,127,0.18)",
@@ -619,6 +620,20 @@ export function WaveformViewer(props: {
               activeStyle={{ opacity: 0.72 }}
             >
               <Icon name="pin" size={16} color={pinMode() ? "inverse" : "foreground"} />
+            </View>
+            <View
+              role="button" testID="annotations-toggle"
+              accessibilityLabel={t("note.title")} accessibilityState={{ selected: annotate() }}
+              tooltip={<Hint label={t("note.title")} />}
+              onPress={() => { boxZoom.set(false); pinMode.set(false); annotate.set(!annotate()); }}
+              style={{
+                ...iconButtonStyle, cursor: "pointer", borderWidth: 1,
+                borderColor: annotate() ? "#3b82f6" : "rgba(127,127,127,0.18)",
+                backgroundColor: annotate() ? "#3b82f6" : "rgba(127,127,127,0.08)",
+              }}
+              hoverStyle={{ backgroundColor: annotate() ? "#2563eb" : "rgba(127,127,127,0.16)" }}
+            >
+              <Icon name="annotate" size={16} color={annotate() ? "inverse" : "foreground"} />
             </View>
             <View
               role="button"
@@ -1233,6 +1248,7 @@ export function WaveformViewer(props: {
             smooth={smooth}
             boxZoom={boxZoom}
             pinMode={pinMode}
+            annotate={annotate}
             showStats={statsOpen}
             showSpectrum={spectrumOpen}
             showReport={reportOpen}

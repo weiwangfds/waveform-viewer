@@ -2274,3 +2274,459 @@ test("pin measurements rejoins unchanged copies and keeps overlapping groups ind
   expect(saved().frames.length).toBe(1);
   expect(plotLabel(app)).toContain("X3 − X1");
 });
+
+const annotations = (app: App) => {
+  const key = Object.keys(app.storage()).find(k => k.startsWith("waveform-markup:"));
+  return key ? JSON.parse(app.storage()[key]) : [];
+};
+
+const tapPlot = (app: App, x: number, y: number) => app.touch([{ id: 1, actions: [
+  { type: "down", target: "id:scope-plot", position: { x, y } }, { type: "up" },
+] }]);
+
+test("waveform annotations edit text, style, lock, hide, jump, undo and reopen", async () => {
+  const app = await openScope();
+  await onlyChannel(app, 0);
+  await addLine(app, "在此添加文字…");
+  await app.waitFor("id:note-input");
+  await app.type("id:note-input", "电源上电");
+  await app.press("id:note-editor-color-4");
+  await app.press("id:note-size-18");
+  await app.press("id:note-save");
+  expect(plotLabel(app)).toContain("电源上电");
+  expect(annotations(app)[0].size).toBe(18);
+  expect(annotations(app)[0].color).toBe(4);
+  await app.press("id:note-list");
+  await app.press("id:note-lock-1");
+  expect(annotations(app)[0].locked).toBe(true);
+  await app.press("id:note-hide-1");
+  expect(plotLabel(app)).not.toContain("电源上电");
+  await app.press("id:note-jump-1");
+  expect(plotLabel(app)).toContain("电源上电");
+  const original = annotations(app);
+  await app.drag("id:scope-plot", { x: 80, y: 30 });
+  expect(annotations(app)).toEqual(original);
+  await app.press("id:note-list");
+  await app.press("id:note-lock-1");
+  await app.press("id:note-edit-1");
+  await app.clear("id:note-input");
+  await app.type("id:note-input", "过冲");
+  await app.press("id:note-save");
+  expect(plotLabel(app)).toContain("过冲");
+  await app.press("id:note-undo");
+  expect(plotLabel(app)).toContain("电源上电");
+  await app.press("id:note-redo");
+  await app.press("id:note-exit");
+  const reopened = await openScope(app.storage());
+  await reopened.waitUntil(() => plotLabel(reopened).includes("过冲"));
+  await addLine(reopened, "标注列表");
+  await reopened.press("id:note-delete-1");
+  expect(plotLabel(reopened)).not.toContain("过冲");
+});
+
+test("waveform annotations draw and resize shapes without changing guides", async () => {
+  const app = await openScope();
+  await onlyChannel(app, 0);
+  await addLine(app, addX);
+  const key = Object.keys(app.storage()).find(k => k.startsWith("waveform-guides:"))!;
+  const before = app.storage()[key];
+  await app.keyboard.press("a");
+  await app.waitFor("id:note-toolbar");
+  const { width, height } = app.layout("id:scope-plot")!;
+  const x = width / 2;
+  const y = height / 2;
+  await app.press("id:note-rect");
+  await dragPlot(app, x, y, x + 150, y + 90);
+  const box = annotations(app)[0];
+  expect(box.kind).toBe("rect");
+  await dragPlot(app, x + 150, y + 90, x + 200, y + 150);
+  expect(annotations(app)[0].points[1].time).toBeGreaterThan(box.points[1].time);
+  expect(annotations(app)[0].points[0]).toEqual(box.points[0]);
+  for (const kind of ["arrow", "ellipse", "line", "pen"]) {
+    await app.press("id:note-" + kind);
+    await dragPlot(app, x - 170, y - 120, x, y);
+  }
+  expect(annotations(app).map((a: {kind: string}) => a.kind)).toEqual(["rect", "arrow", "ellipse", "line", "pen"]);
+  await app.press("id:note-select");
+  await app.press("id:note-list");
+  await app.press("id:note-edit-2");
+  await app.type("id:note-input", "上升沿");
+  await app.press("id:note-weight-4");
+  await app.press("id:note-save");
+  expect(annotations(app)[1].weight).toBe(4);
+  expect(plotLabel(app)).toContain("上升沿");
+  await app.press("id:note-text");
+  await tapPlot(app, 110, 70);
+  await app.type("id:note-input", "取消");
+  await app.keyboard.press("escape");
+  expect(annotations(app).length).toBe(5);
+  expect(app.storage()[key]).toBe(before);
+  const saved = annotations(app);
+  await app.press("id:pin-measurements");
+  expect(app.shows("id:note-toolbar")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.wheel("id:scope-plot", { y: -60 });
+  await app.press("id:view-reset");
+  expect(annotations(app)).toEqual(saved);
+});
+
+test("waveform annotations bookmark reads interpolated voltage and separates label movement", async () => {
+  const app = await openUploadedScope("note-bookmark.csv", makeSquareCsv(400));
+  await onlyChannel(app, 0);
+  await app.press("id:annotations-toggle");
+  const { width, height } = app.layout("id:scope-plot")!;
+  const x = width / 2;
+  const y = height / 2;
+  await app.press("id:note-bookmark");
+  await tapPlot(app, x, y + 105);
+  await app.waitUntil(() => annotations(app).length === 1);
+  const anchor = annotations(app)[0].points[0];
+  expect(Math.abs(anchor.time - 199.5)).toBeLessThan(0.0001);
+  expect(Math.abs(anchor.value - 2)).toBeLessThan(0.0001);
+  expect(plotLabel(app)).toContain("199.5 µs");
+  await dragPlot(app, x + 54, y - 35, x + 90, y - 55);
+  expect(annotations(app)[0].points[0]).toEqual(anchor);
+  expect(annotations(app)[0].offset.x).toBeGreaterThan(0);
+  await dragPlot(app, x, y, x + 40, y);
+  await app.waitUntil(() => annotations(app)[0].points[0].value === 4);
+});
+
+test("quick pairing uses the matching axis at intersections and cancels without stray lines", async () => {
+  const app = await openScope();
+  await onlyChannel(app, 0);
+  await addLine(app, addX);
+  await app.drag("id:scope-plot", { x: -140, y: 0 });
+  await addLine(app, addX);
+  await addLine(app, addY);
+  const key = Object.keys(app.storage()).find(k => k.startsWith("waveform-guides:"))!;
+  const state = () => JSON.parse(app.storage()[key]);
+  const { width, height } = app.layout("id:scope-plot")!;
+  const x = width / 2;
+  const y = height / 2;
+  const pair = async () => {
+    await tapPlot(app, x - 140, y - 75);
+    await tapPlot(app, x - 140, y - 75);
+    expect(app.shows("id:guide-panel")).toBe(false);
+  };
+  await pair();
+  await tapPlot(app, x + 60, y);
+  expect(state().lines.length).toBe(3);
+  expect(state().dimensions.length).toBe(0);
+  await tapPlot(app, x, y);
+  expect(state().lines.length).toBe(3);
+  expect(state().dimensions[0].b).toBe(2);
+  expect(app.shows("id:guide-panel")).toBe(false);
+  await pair();
+  await app.keyboard.press("escape");
+  await tapPlot(app, x + 120, y + 100);
+  expect(state().dimensions.length).toBe(1);
+  await pair();
+  await tapPlot(app, x + 120, y + 100);
+  expect(state().dimensions.length).toBe(2);
+  expect(state().lines.length).toBe(4);
+  expect(state().dimensions[1].anchor.value).toBeLessThan(state().dimensions[0].anchor.value);
+});
+
+const editGuideTime = async (app: App, id: number, value: string) => {
+  await app.press(`id:guide-edit-${id}`);
+  await app.clear("id:guide-time");
+  await app.type("id:guide-time", value);
+  await app.press("id:guide-save");
+};
+
+const chooseMeasurementRange = async (app: App, id: number | "view") => {
+  await app.press("id:auto-range-select");
+  await app.press(`id:auto-range-${id}`);
+};
+
+test("scope gate follows precise time guides and never substitutes the whole trace", async () => {
+  const app = await openUploadedScope("gate.csv", makeSquareCsv(401));
+  await onlyChannel(app, 0);
+  await addLine(app, addX);
+  await addLine(app, addX);
+  await addLine(app, guideList);
+  await editGuideTime(app, 1, "401us");
+  expect(app.shows("id:guide-error")).toBe(true);
+  await app.press("id:guide-cancel");
+  await editGuideTime(app, 1, "10200 ns");
+  await editGuideTime(app, 2, "0.0302 ms");
+  await app.press("id:guide-pair-1");
+  await app.press("id:pair-with-2");
+  expect(app.texts().some(s => s.includes("1/|Δt|  50.000 kHz"))).toBe(true);
+  await app.press("id:dimension-reverse-3");
+  await app.press("id:guide-close");
+  await app.press("id:stats-toggle");
+  await chooseMeasurementRange(app, 3);
+  const has = (part: string) => app.texts().some(s => s.includes(part));
+  await app.waitUntil(() => has("Mean 4.000 V"));
+  await app.wheel("id:scope-plot", { y: -60 });
+  expect(has("Mean 4.000 V")).toBe(true);
+  await chooseMeasurementRange(app, 0);
+  await app.waitUntil(() => has("Vpp 4.000 V"));
+  await chooseMeasurementRange(app, 3);
+  await addLine(app, guideList);
+  await editGuideTime(app, 2, "10.8");
+  await app.waitUntil(() => has("所选区间没有采样点"));
+  expect(has("Vpp ")).toBe(false);
+  await editGuideTime(app, 2, "10.2");
+  await app.waitUntil(() => has("两条时间线重合"));
+  await app.press("id:guide-delete-1");
+  await app.waitUntil(() => has("原区间已隐藏或删除"));
+  await app.press("id:guide-close");
+  await chooseMeasurementRange(app, "view");
+  await app.waitUntil(() => has("Vpp 4.000 V"));
+});
+
+test("scope gate shows microvolt readings without rounding them to zero", async () => {
+  const app = await openUploadedScope("small.csv", makeMicrovoltCsv(401));
+  await app.press("id:stats-toggle");
+  await app.waitUntil(() => app.texts().some(s => s.includes("Vpp 24.6 µV") && s.includes("Vmin -12.3 µV")));
+});
+
+test("scope gate keeps pinned ranges isolated across hide, undo and redo", async () => {
+  const { app, saved } = await openSharedMeasurement();
+  const frame = saved().frames[0].id;
+  await app.press("id:stats-toggle");
+  await chooseMeasurementRange(app, 4);
+  await app.waitFor("id:auto-measure-0");
+  const selected = () => app.accessibility("id:auto-range-select")?.label ?? "";
+  expect(selected()).toContain(saved().frames[0].name);
+  await addLine(app, guideList);
+  await app.press(`id:frame-visibility-${frame}`);
+  await app.waitFor("id:auto-measure-message");
+  expect(app.shows("id:auto-measure-0")).toBe(false);
+  await app.press("id:guide-undo");
+  await app.waitFor("id:auto-measure-0");
+  await app.press("id:guide-redo");
+  await app.waitFor("id:auto-measure-message");
+  await app.keyboard.press("mod+z");
+  await app.keyboard.press("mod+z");
+  await app.waitUntil(() => saved().frames.length === 0);
+  expect(selected()).toBe("X1 ↔ X3");
+  await app.keyboard.press("mod+shift+z");
+  await app.waitUntil(() => saved().frames.length === 1);
+  expect(selected()).toContain(saved().frames[0].name);
+});
+
+test("scope gate undo restores all dependent measurements after deleting a shared guide", async () => {
+  const { app, saved } = await openSharedMeasurement();
+  await app.keyboard.press("mod+z");
+  await addLine(app, guideList);
+  expect(app.accessibility("id:guide-delete-1")?.label).toContain("关联的 2 条量测");
+  await app.press("id:guide-delete-1");
+  await app.waitUntil(() => saved().dimensions.length === 0);
+  await app.press("id:guide-undo");
+  await app.waitUntil(() => saved().dimensions.length === 2);
+  await editGuideTime(app, 1, "2.5 us");
+  expect(app.shows("id:guide-redo")).toBe(false);
+});
+
+test("scope gate sample snap wins over distant crossings and undo skips intermediate points", async () => {
+  const app = await openUploadedScope("magnet.csv", makeSquareCsv(401));
+  await onlyChannel(app, 0);
+  await addLine(app, addY);
+  await addLine(app, addX);
+  await app.waitUntil(() => plotLabel(app).includes("X1 199.5 µs"));
+  const { width, height } = app.layout("id:scope-plot")!;
+  await dragPlot(app, width * 199.5 / 400, height * 0.2, width * 224.3 / 400, height * 0.2);
+  await app.waitUntil(() => plotLabel(app).includes("X1 224 µs"));
+  await app.keyboard.press("mod+z");
+  expect(plotLabel(app)).toContain("X1 199.5 µs");
+  await app.keyboard.press("mod+shift+z");
+  expect(plotLabel(app)).toContain("X1 224 µs");
+});
+
+const openLinkedPair = async () => {
+  const app = await openUploadedScope("linked.csv", makeSquareCsv(401));
+  await onlyChannel(app, 0);
+  await addLine(app, addX);
+  await addLine(app, addX);
+  await addLine(app, guideList);
+  await editGuideTime(app, 1, "100 us");
+  await editGuideTime(app, 2, "160 us");
+  await app.press("id:guide-pair-1");
+  await app.press("id:pair-with-2");
+  await app.press("id:dimension-link-3");
+  const key = Object.keys(app.storage()).find(k => k.startsWith("waveform-guides:"))!;
+  const saved = () => JSON.parse(app.storage()[key]);
+  await app.waitUntil(() => saved().dimensions[0].linked);
+  return { app, saved };
+};
+
+test("precision scope linked pair preserves width at boundaries and on undo", async () => {
+  const { app, saved } = await openLinkedPair();
+  await editGuideTime(app, 1, "351");
+  expect(app.shows("id:guide-error")).toBe(true);
+  await app.press("id:guide-cancel");
+  await editGuideTime(app, 1, "120");
+  await app.waitUntil(() => saved().lines[1].value === 180);
+  await app.press("id:guide-close");
+  const { width, height } = app.layout("id:scope-plot")!;
+  await dragPlot(app, width * 0.3, height/2, width * 0.95, height/2);
+  await app.waitUntil(() => saved().lines[1].value === 400);
+  expect(saved().lines[0].value).toBe(340);
+  await app.keyboard.press("mod+z");
+  await app.waitUntil(() => saved().lines[1].value === 180);
+  expect(saved().lines[0].value).toBe(120);
+  await addLine(app, guideList);
+  await app.press("id:dimension-link-3");
+  await editGuideTime(app, 1, "140");
+  await app.waitUntil(() => saved().lines[0].value === 140);
+  expect(saved().lines[1].value).toBe(180);
+});
+
+test("precision scope shared guides stay independent when linked", async () => {
+  const { app, saved } = await openSharedMeasurement();
+  await app.keyboard.press("mod+z");
+  await addLine(app, guideList);
+  expect(app.accessibility("id:dimension-link-4")?.label).toContain("复制共用");
+  await app.press("id:dimension-link-4");
+  await app.waitUntil(() => saved().lines.length === 4);
+  const before = saved();
+  expect(before.dimensions[0].a === before.dimensions[1].a).toBe(false);
+  await editGuideTime(app, before.dimensions[0].a, "2 us");
+  await app.waitUntil(() => saved().lines[3].value === 2);
+  expect(saved().lines[0].value).toBe(before.lines[0].value);
+  expect(saved().lines[1].value).toBe(before.lines[1].value);
+});
+
+test("precision scope endpoints and report follow the selected measurement range", async () => {
+  const { app } = await openLinkedPair();
+  await app.press("id:guide-close");
+  await app.press("id:channel-toggle-1");
+  await app.press("id:stats-toggle");
+  await chooseMeasurementRange(app, 3);
+  await app.waitFor("id:endpoints-0");
+  expect(app.shows("id:endpoints-1")).toBe(true);
+  expect(app.texts()).toContain("-4 V");
+  await app.press("id:endpoints-0");
+  expect(app.accessibility("id:endpoints-0")?.selected).toBe(true);
+  await app.press("id:endpoints-1");
+  expect(app.accessibility("id:endpoints-0")?.selected).toBe(false);
+  await app.press("id:measure-exact");
+  await app.press("id:measure-levels");
+  await app.press("id:levels-20");
+  await app.press("id:levels-save");
+  await app.waitUntil(() => app.texts().some(s => s.includes("20 / 50 / 80%")));
+  await app.press("id:report-toggle");
+  await app.waitFor("id:report-metric-Vpp");
+  expect(app.texts().some(s => s.includes("X1 ↔ X2") && s.includes("160 µs"))).toBe(true);
+  expect(app.accessibility("id:report-exact")?.selected).toBe(true);
+  await app.press("id:report-view");
+  await app.waitUntil(() => app.texts().some(s => s.includes("401 / 401")));
+  await app.press("id:report-follow");
+  await app.waitUntil(() => app.texts().some(s => s.includes("61 / 61")));
+});
+
+test("precision scope extrema and reference level editing", async () => {
+  const app = await openUploadedScope("statistics.csv", makeSquareCsv(401));
+  await onlyChannel(app, 0);
+  await app.press("id:stats-toggle");
+  await app.press("id:measure-levels");
+  await app.press("id:levels-v");
+  await app.clear("id:level-low");
+  await app.type("id:level-low", "2 V");
+  await app.press("id:levels-save");
+  expect(app.shows("id:level-low")).toBe(true);
+  await app.clear("id:level-low");
+  await app.type("id:level-low", "400mV");
+  await app.press("id:levels-save");
+  await app.press("id:measure-timing");
+  await app.waitFor("id:stat-min-0-3");
+  const before = viewRange(app);
+  await app.press("id:stat-min-0-3");
+  await app.waitUntil(() => viewRange(app) !== before);
+});
+
+test("precision scope paged search and signed propagation delay", async () => {
+  const csv = Array.from({length: 12021}, (_, i) =>
+    [i + "e-6", i%20 >= 3 && i%20 < 13 ? 1 : 0, i%20 >= 4 && i%20 < 14 ? 1 : 0].join(",")).join("\n");
+  const app = await openUploadedScope("delay.csv", csv + "\n");
+  await app.press("id:report-toggle");
+  await app.waitUntil(() => app.texts().some(s => s.includes("1 µs") && s.includes("18.00°")));
+  await app.press("id:report-swap");
+  await app.waitUntil(() => app.texts().some(s => s.includes("-1 µs") && s.includes("-18.00°")));
+  await app.press("id:trigger-toggle");
+  await app.waitFor("id:trigger-next");
+  expect(app.texts()).toContain("601 个触发点");
+  await app.press("id:trigger-next");
+  await app.waitFor("id:trigger-event-500");
+  await app.press("id:trigger-prev");
+  await app.waitFor("id:trigger-event-0");
+});
+
+test("precision scope timeline navigates and analysis panels opt into a cursor gate", async () => {
+  const { app } = await openLinkedPair();
+  await app.press("id:guide-close");
+  await app.press("id:stats-toggle");
+  await chooseMeasurementRange(app, 3);
+  await app.waitFor("id:endpoints-0");
+  await app.press("id:spectrum-toggle");
+  await app.press("id:spectrum-follow");
+  expect(app.texts().some(s => s.includes("X1 ↔ X2"))).toBe(true);
+  await app.press("id:histogram-toggle");
+  await app.press("id:histogram-follow");
+  expect(app.texts().some(s => s.includes("X1 ↔ X2"))).toBe(true);
+  await app.press("id:trigger-toggle");
+  await app.press("id:trigger-follow");
+  await app.waitUntil(() => app.texts().includes("1 个触发点"));
+  const before = viewRange(app);
+  await app.drag("id:time-overview", { x: 25, y: 0 });
+  await app.waitUntil(() => viewRange(app) !== before);
+  expect(app.texts()).toContain("1 个触发点");
+});
+
+test("precision scope exports the plotted waveform separately from the metric report", async () => {
+  const dir = `/tmp/nsh-wave-plot-${Date.now()}-${uploadSeq++}`;
+  await mkdir(dir, { recursive: true });
+  await writeFile(dir + "/plot.csv", makeSquareCsv(401));
+  const guides = JSON.stringify({ lines: [{ id: 1, label: "X1", axis: "x", channel: -1, value: 200 }],
+    nextId: 2, dimensions: [], frames: [] });
+  const notes = JSON.stringify([{ id: 1, kind: "text", color: 0, size: 14, weight: 2, text: "pulse test",
+    points: [{time: 50, channel: 0, value: 2}] }]);
+  const app = await open("./App.tsx", { platform: "macos", width: 1080, height: 800, locale: "zh-CN",
+    storage: { [STORAGE_DIR_KEY]: dir, "app-language": "zh-CN",
+      ["waveform-guides:" + dir + "/plot.csv"]: guides, ["waveform-guides:" + dir + "/.waveforms/plot.csv.wfm"]: guides,
+      ["waveform-markup:" + dir + "/plot.csv"]: notes, ["waveform-markup:" + dir + "/.waveforms/plot.csv.wfm"]: notes } });
+  await app.waitFor("id:wave-file-plot.csv", { timeout: 20000 });
+  await app.press("id:wave-file-plot.csv");
+  await app.waitFor("id:scope-chart", { timeout: 20000 });
+  await onlyChannel(app, 0);
+  await app.wait(350);
+  await app.press("id:report-toggle");
+  await app.waitFor("id:report-metric-Vpp");
+  await app.press("id:report-export-wave");
+  await app.waitFor("id:report-status", { timeout: 10000 });
+  // The headless renderer explicitly reports unsupported offscreen canvases.
+  if (app.texts().some(t => t.includes("this platform renders no offscreen canvases"))) {
+    expect(app.texts().some(t => t.includes("导出失败"))).toBe(true);
+    return;
+  }
+  expect(app.texts().some(t => t.includes("waveform.png") && t.includes("已导出到"))).toBe(true);
+});
+
+test("precision scope saved session restores the gated layout and supports rollback", async () => {
+  const { app, saved } = await openLinkedPair();
+  await app.press("id:guide-close");
+  await app.press("id:stats-toggle");
+  await chooseMeasurementRange(app, 3);
+  await app.press("id:measure-exact");
+  await app.press("id:report-toggle");
+  await app.press("id:session-save");
+  await app.waitUntil(() => app.texts().some(s => s.includes("已在本机保存")));
+  await app.press("id:report-toggle");
+  await addLine(app, guideList);
+  await app.press("id:guide-delete-1");
+  await app.press("id:guide-close");
+  await app.press("id:channel-toggle-1");
+  await app.press("id:report-toggle");
+  await app.press("id:session-restore");
+  await app.waitFor("id:session-revert");
+  await app.waitUntil(() => saved().dimensions.length === 1);
+  expect(saved().dimensions[0].linked).toBe(true);
+  expect(app.accessibility("id:channel-toggle-1")?.selected).toBe(false);
+  await app.waitUntil(() => app.texts().some(s => s.includes("61 / 61")));
+  await app.press("id:session-revert");
+  await app.waitUntil(() => saved().dimensions.length === 0);
+  expect(app.accessibility("id:channel-toggle-1")?.selected).toBe(true);
+});

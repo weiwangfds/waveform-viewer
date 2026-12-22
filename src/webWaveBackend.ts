@@ -449,6 +449,14 @@ class WebWaveEngine implements WaveEngine {
     return response.values;
   }
 
+  async sampleAt(channel: number, time: number): Promise<number> {
+    const version = this.configVersion;
+    const { value } = await postJson<{ value: number }>(this.url("sample"), {
+      channel, time, ...this.configPayload(),
+    });
+    return !this.disposed && version === this.configVersion && Number.isFinite(value) ? value : NaN;
+  }
+
   sample(channel: number, time: number): number {
     const key = `${channel}|${time}|${this.configKey()}`;
     const cached = this.sampleCache.get(key);
@@ -511,10 +519,11 @@ class WebWaveEngine implements WaveEngine {
       });
   }
 
-  trace(channel: number, options: number[]): string {
+  trace(channel: number, options: number[], requireCurrent = false): string {
     const key = `${channel}|${options.join(",")}|${this.configKey()}`;
     const cached = this.traceCache.get(key);
     if (cached !== undefined) return cached.trace;
+    if (requireCurrent) throw new Error("Trace still loading");
     const group = `${channel}|${this.configKey()}`;
     const fallback = this.traceLatest.get(group);
     if (this.disposed) return fallback ? transformTracePath(fallback.trace, fallback.opts, options) : "";
@@ -580,9 +589,9 @@ class WebWaveEngine implements WaveEngine {
       });
   }
 
-  async stats(channels: number[], x0: number, x1: number): Promise<number[]> {
+  async stats(channels: number[], x0: number, x1: number, options: number[] = []): Promise<number[]> {
     const response = await postJson<{ values: number[] }>(this.url("stats"), {
-      channels,
+      channels, options,
       x0,
       x1,
       ...this.configPayload(),
@@ -606,8 +615,10 @@ class WebWaveEngine implements WaveEngine {
     logic: number,
     x0: number,
     x1: number,
+    page: number,
   ): Promise<number[]> {
     const response = await postJson<{ values: number[] }>(this.url("trigger"), {
+      page,
       conditions,
       logic,
       x0,

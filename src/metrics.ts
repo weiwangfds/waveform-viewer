@@ -1,4 +1,4 @@
-import { formatFrequencyHz, formatTimeValue } from "./scopeData";
+import { formatFrequencyHz, formatTimeAdaptive } from "./scopeData";
 
 export interface MetricDef {
   index: number;
@@ -29,11 +29,11 @@ export const METRICS: MetricDef[] = [
   { index: 19, name: "Edges down", unit: "" },
 ];
 
-export function formatMetricValue(value: number | undefined, unit: string, spanUs: number): string {
+export function formatMetricValue(value: number | undefined, unit: string): string {
   if (!Number.isFinite(value)) return "—";
   const actual = value as number;
   if (unit === "Hz") return formatFrequencyHz(actual);
-  if (unit === "µs") return formatTimeValue(actual, spanUs || actual);
+  if (unit === "µs") return formatTimeAdaptive(actual, 5);
   if (unit === "%") return `${actual.toFixed(2)}%`;
   if (unit === "V") return `${Number(actual.toPrecision(5))} V`;
   return `${Number(actual.toPrecision(6))}`;

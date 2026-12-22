@@ -4,6 +4,8 @@ import { ThemeToggle } from "./appearance";
 import { LanguageToggle } from "./i18n";
 import { Icon } from "./ui/Icon";
 import { secondaryButton } from "./ui/styles";
+import annotationShot from "../docs/sop/annotation.jpg";
+import framesShot from "../docs/sop/frames.jpg";
 import guidesShot from "../docs/sop/guides.jpg";
 import histogramShot from "../docs/sop/histogram.jpg";
 import libraryShot from "../docs/sop/library.jpg";
@@ -37,7 +39,7 @@ const SECTIONS: SopSection[] = [
   },
   {
     titleKey: "sop.sec.library.title",
-    bodyKeys: ["sop.sec.library.p1"],
+    bodyKeys: ["sop.sec.library.p1", "sop.lib.p2"],
     shot: libraryShot,
     markers: [
       { x: 15, y: 18, key: "sop.lib.m1" },
@@ -45,11 +47,13 @@ const SECTIONS: SopSection[] = [
       { x: 90, y: 28, key: "sop.lib.m3" },
       { x: 14, y: 46, key: "sop.lib.m4" },
       { x: 89, y: 43, key: "sop.lib.m5" },
-      { x: 96, y: 28, key: "sop.lib.m6" },
+      { x: 98, y: 26, key: "sop.lib.m6" },
+      { x: 6, y: 11.5, key: "sop.lib.m7" },
     ],
   },
   {
     titleKey: "sop.sec.viewer.title",
+    bodyKeys: ["sop.viewer.p1"],
     shot: viewerShot,
     markers: [
       { x: 3, y: 5, key: "sop.viewer.m1" },
@@ -57,6 +61,7 @@ const SECTIONS: SopSection[] = [
       { x: 28, y: 10, key: "sop.viewer.m3" },
       { x: 7, y: 40, key: "sop.viewer.m4" },
       { x: 50, y: 96, key: "sop.viewer.m5" },
+      { x: 88, y: 10.5, key: "sop.viewer.m6" },
     ],
   },
   {
@@ -66,11 +71,13 @@ const SECTIONS: SopSection[] = [
       { x: 59, y: 5, key: "sop.measure.m1" },
       { x: 91, y: 18, key: "sop.measure.m2" },
       { x: 75, y: 40, key: "sop.measure.m3" },
+      { x: 68, y: 24, key: "sop.measure.m4" },
     ],
     bodyKeys: ["sop.sec.measure.p1"],
   },
   {
     titleKey: "sop.sec.spectrum.title",
+    bodyKeys: ["sop.spectrum.p1"],
     shot: spectrumShot,
     markers: [
       { x: 62, y: 22, key: "sop.spectrum.m1" },
@@ -79,29 +86,35 @@ const SECTIONS: SopSection[] = [
       { x: 84, y: 18, key: "sop.spectrum.m4" },
       { x: 62, y: 33, key: "sop.spectrum.m5" },
       { x: 79, y: 52, key: "sop.spectrum.m6" },
+      { x: 61, y: 30, key: "sop.spectrum.m7" },
     ],
   },
   {
     titleKey: "sop.sec.trigger.title",
+    bodyKeys: ["sop.trigger.p1"],
     shot: triggerShot,
     markers: [
       { x: 55, y: 23, key: "sop.trigger.m1" },
       { x: 92, y: 23, key: "sop.trigger.m2" },
       { x: 60, y: 29, key: "sop.trigger.m3" },
       { x: 55, y: 60, key: "sop.trigger.m4" },
+      { x: 87, y: 18.5, key: "sop.trigger.m5" },
     ],
   },
   {
     titleKey: "sop.sec.histogram.title",
+    bodyKeys: ["sop.histogram.p1"],
     shot: histogramShot,
     markers: [
       { x: 68, y: 23, key: "sop.histogram.m1" },
-      { x: 65, y: 27, key: "sop.histogram.m2" },
+      { x: 65, y: 25.5, key: "sop.histogram.m2" },
       { x: 80, y: 40, key: "sop.histogram.m3" },
+      { x: 88, y: 18, key: "sop.histogram.m4" },
     ],
   },
   {
     titleKey: "sop.sec.math.title",
+    bodyKeys: ["sop.math.p1"],
     shot: mathShot,
     markers: [
       { x: 61, y: 24, key: "sop.math.m1" },
@@ -113,10 +126,11 @@ const SECTIONS: SopSection[] = [
   },
   {
     titleKey: "sop.sec.report.title",
+    bodyKeys: ["sop.report.p1"],
     shot: reportShot,
     markers: [
       { x: 68, y: 21, key: "sop.report.m1" },
-      { x: 68, y: 27, key: "sop.report.m2" },
+      { x: 65, y: 29, key: "sop.report.m2" },
       { x: 70, y: 50, key: "sop.report.m3" },
       { x: 60, y: 79, key: "sop.report.m4" },
     ],
@@ -125,10 +139,37 @@ const SECTIONS: SopSection[] = [
     titleKey: "sop.sec.guides.title",
     shot: guidesShot,
     markers: [
-      { x: 37, y: 21, key: "sop.guides.m1" },
+      { x: 37, y: 17.5, key: "sop.guides.m1" },
       { x: 51, y: 30, key: "sop.guides.m2" },
+      { x: 24.5, y: 37.5, key: "sop.guides.m3" },
+      { x: 78, y: 53, key: "sop.guides.m4" },
     ],
-    bodyKeys: ["sop.sec.guides.p1", "sop.sec.guides.p2"],
+    bodyKeys: ["sop.sec.guides.p1"],
+  },
+  {
+    titleKey: "sop.sec.frames.title",
+    bodyKeys: ["sop.sec.frames.p1"],
+    shot: framesShot,
+    markers: [
+      { x: 50.8, y: 4.2, key: "sop.frames.m1" },
+      { x: 58, y: 62, key: "sop.frames.m2" },
+      { x: 69.3, y: 27.2, key: "sop.frames.m3" },
+      { x: 86.8, y: 25.2, key: "sop.frames.m4" },
+    ],
+  },
+  {
+    titleKey: "sop.sec.notes.title",
+    bodyKeys: ["sop.sec.notes.p1"],
+    shot: annotationShot,
+    markers: [
+      { x: 54.3, y: 4.2, key: "sop.notes.m1" },
+      { x: 7.5, y: 16.8, key: "sop.notes.m2" },
+      { x: 59.5, y: 16.8, key: "sop.notes.m3" },
+      { x: 45.8, y: 38.1, key: "sop.notes.m4" },
+      { x: 65.8, y: 81.1, key: "sop.notes.m5" },
+      { x: 82, y: 42.3, key: "sop.notes.m6" },
+      { x: 63, y: 68.5, key: "sop.notes.m7" },
+    ],
   },
   {
     titleKey: "sop.sec.settings.title",

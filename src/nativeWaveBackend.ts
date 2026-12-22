@@ -21,10 +21,10 @@ function wrap(wave: WaveFile): WaveEngine {
     snapGuide: (time, left, right, targets) => wave.snapGuide(time, left, right, targets),
     sample: (channel, time) => wave.sample(channel, time),
     trace: (channel, opts) => wave.trace(channel, opts),
-    stats: (channels, x0, x1) => wave.stats(channels, x0, x1),
+    stats: (channels, x0, x1, options = []) => wave.stats(channels, x0, x1, options),
     spectrum: (channel, x0, x1, window) => wave.spectrum(channel, x0, x1, window),
-    triggerSearch: (conditions, logic, x0, x1) =>
-      wave.triggerSearch(conditions, logic, x0, x1),
+    triggerSearch: (conditions, logic, x0, x1, page) =>
+      wave.triggerSearch(conditions, logic, x0, x1, page),
     histogram: (channel, x0, x1, bins) => wave.histogram(channel, x0, x1, bins),
     prefetch: (opts) => wave.prefetch(opts),
     setMathChannel: (slot, enabled, op, a, b) =>

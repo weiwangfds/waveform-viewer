@@ -12,6 +12,7 @@ export type IconName =
   | "smooth"
   | "box"
   | "pin"
+  | "annotate"
   | "measure"
   | "spectrum"
   | "report"
@@ -143,6 +144,19 @@ export function Icon(props: IconProps) {
             cx.arc(2.3, 10.4, 1.15, 0, Math.PI * 2);
             cx.arc(13.7, 5.6, 1.15, 0, Math.PI * 2);
             cx.fill();
+            break;
+          }
+          case "annotate": {
+            cx.beginPath();
+            cx.moveTo(2, 14);
+            cx.lineTo(3, 10);
+            cx.lineTo(11.4, 1.6);
+            cx.lineTo(14.4, 4.6);
+            cx.lineTo(6, 13);
+            cx.closePath();
+            stroke();
+            line(9.7, 3.3, 12.7, 6.3);
+            line(9, 14, 14, 14);
             break;
           }
           case "pin": {

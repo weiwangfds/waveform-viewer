@@ -241,6 +241,49 @@ const CHANNELS: usize = 7;
     }
 
     #[test]
+    fn analysis_includes_endpoints_without_falling_back_to_the_full_trace() {
+        let csv = temp_file("measure-gap.csv");
+        let wfm = temp_file("measure-gap.wfm");
+        write_function_csv(&csv, 200, 1e-6, |i| [i as f64; CHANNELS]);
+        convert_csv_file(csv.to_string_lossy().as_ref(), wfm.to_string_lossy().as_ref()).unwrap();
+        let mut wave = open_test_wave(&wfm);
+        let first = wave.time_at(10).unwrap();
+        let last = wave.time_at(20).unwrap();
+        assert_eq!(wave.analysis_range(first, last).unwrap(), (10, 21));
+        let stats = wave.stats_sync(&[0.0], first, last).unwrap();
+        assert_eq!(&stats[..3], &[10.0, 20.0, 10.0]);
+        for (left, right) in [(10.2, 10.8), (210.0, 212.0), (-2.0, -1.0), (last, first)] {
+            let values = wave.stats_sync(&[0.0], left, right).unwrap();
+            assert_eq!(values.len(), measure::MEASURE_FIELDS);
+            assert!(values.iter().all(|v| v.is_nan()));
+        }
+        let _ = std::fs::remove_file(csv);
+        let _ = std::fs::remove_file(wfm);
+    }
+
+    #[test]
+    fn measurements_do_not_borrow_thresholds_or_pulses_from_other_cycles() {
+        let csv = temp_file("measure-incomplete.csv");
+        let wfm = temp_file("measure-incomplete.wfm");
+        write_function_csv(&csv, 300, 1e-6, |i| {
+            let value = match i {
+                30..=49 => 0.8, // crosses the midpoint but never reaches 90%
+                100..=119 | 200..=269 => 1.0,
+                _ => 0.0,
+            };
+            [value; CHANNELS]
+        });
+        convert_csv_file(csv.to_string_lossy().as_ref(), wfm.to_string_lossy().as_ref()).unwrap();
+        let mut wave = open_test_wave(&wfm);
+        let all = wave.stats_sync(&[0.0], 0.0, 299.0).unwrap();
+        assert!((all[12] - 0.8).abs() < 1e-5, "rise {}", all[12]);
+        let gated = wave.stats_sync(&[0.0], 75.0, 299.0).unwrap();
+        assert!((gated[6] - 20.0).abs() < 1e-5, "duty {}", gated[6]);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+    }
+
+    #[test]
     fn extended_measurements_square_sine_and_flat() {
         let csv = temp_file("measure-square.csv");
         let wfm = temp_file("measure-square.wfm");
@@ -251,6 +294,12 @@ const CHANNELS: usize = 7;
         });
         convert_csv_file(csv.to_string_lossy().as_ref(), wfm.to_string_lossy().as_ref()).unwrap();
         let mut wave = open_test_wave(&wfm);
+        let partial = wave.stats_sync(&[0.0], 20.0, 75.0).unwrap();
+        assert!(partial[5].is_nan() && partial[6].is_nan());
+        assert_eq!(partial[19], 1.0);
+        let falling_cycle = wave.stats_sync(&[0.0], 20.0, 175.0).unwrap();
+        assert!((falling_cycle[5] - 10_000.0).abs() < 1.0);
+        assert!((falling_cycle[6] - 50.0).abs() < 1e-3);
         let values = wave.stats_sync(&[0.0], 0.0, 1e9).unwrap();
         assert_eq!(values.len(), 20);
         assert!((values[0] - 0.0).abs() < 1e-5, "vmin {}", values[0]);
@@ -2040,4 +2089,63 @@ fn guide_snaps_use_real_timestamps_and_nearest_visible_intersection() {
     check(10.4, 0., 1000., &[0., 0.], 10.4, 0.);
     fs::remove_file(csv).unwrap();
     fs::remove_file(wfm).unwrap();
+}
+
+#[test]
+fn long_trace_includes_isolated_spikes_and_cross_block_edges() {
+    let file = temp_file("full.wfm");
+    let n = 2_000_003;
+    let mut writer = ingest::WaveWriter::new(&file, &file, 2, 0, 0, "scan-test").unwrap();
+    for i in 0..n {
+        let spike = if i == 32_769 { 5.0 } else { 0.0 };
+        let pulse = if (CHUNK_ROWS - 3..CHUNK_ROWS + 4).contains(&i) { 1.0 } else { 0.0 };
+        writer.push_row(i as f64, &[spike, pulse]).unwrap();
+    }
+    writer.finish().unwrap();
+    let mut wave = open_test_wave(&file);
+    let settings = [1., 0., 10., 50., 90., 0.];
+    let scan = wave.configured_stats_sync(&[0., 1.], 0., n as f64, &settings).unwrap();
+    assert_eq!(&scan[..2], &[n as f64, n as f64]);
+    assert_eq!(scan[2 + 1], 5.);
+    assert_eq!(scan[2 + 18], 1.);
+    assert_eq!(scan[2 + measure::DETAIL_FIELDS + 14], 7.);
+    let preview = wave.configured_stats_sync(&[0.], 0., n as f64, &[0., 0., 10., 50., 90., 0.]).unwrap();
+    assert_eq!(preview[1], STATS_SAMPLE_LIMIT as f64);
+    assert_eq!(preview[3], 0.);
+    let hits = wave.trigger_page_sync(&[0., 3., 1., 2.5, 0., 2., 0., 0., 0., 0.], 0., 0., n as f64, 0).unwrap();
+    assert_eq!(hits, vec![1., 32_769.5]);
+    let pulses = wave.trigger_page_sync(&[1., 2., 2., 0.5, 0., 7., 0., 0., 0., 0.], 0., 0., n as f64, 0).unwrap();
+    assert_eq!(pulses, vec![1., CHUNK_ROWS as f64 + 3.5]);
+    let _ = fs::remove_file(file);
+}
+
+#[test]
+fn detailed_settings_hysteresis_and_cycle_statistics() {
+    let file = temp_file("levels.wfm");
+    let mut writer = ingest::WaveWriter::new(&file, &file, 3, 0, 0, "levels-test").unwrap();
+    for i in 0..600_001 {
+        let ramp = ((i as f32 - 20.) / 10.).clamp(0., 1.);
+        let noisy = match i { 0..=10 => 0., 11 | 13 => 0.51, 12 | 14 => 0.49, _ => 1. };
+        let pulse = if i % 100 < (if i == 20_000 || (20_001..20_050).contains(&i) { 5 } else { 50 }) { 1. } else { 0. };
+        writer.push_row(i as f64, &[ramp, noisy, pulse]).unwrap();
+    }
+    writer.finish().unwrap();
+    let mut wave = open_test_wave(&file);
+    let row = |wave: &mut WaveFile, channel, end, options: &[f64]| {
+        wave.configured_stats_sync(&[channel], 0., end, options).unwrap()[2..].to_vec()
+    };
+    let settings = [1., 0., 20., 50., 80., 0.];
+    assert!((row(&mut wave, 0., 50., &settings)[12] - 6.).abs() < 1e-5);
+    assert!((row(&mut wave, 0., 50., &[1., 1., 0.1, 0.5, 0.9, 0.])[12] - 8.).abs() < 1e-5);
+    assert_eq!(row(&mut wave, 1., 50., &settings)[18], 3.);
+    assert_eq!(row(&mut wave, 1., 50., &[1., 1., 0.1, 0.5, 0.9, 0.05])[18], 1.);
+    let cycles = row(&mut wave, 2., 600_000., &settings);
+    assert_eq!(cycles[22], 5999.);
+    assert_eq!(cycles[43 + 1], 5.);
+    assert_eq!(cycles[43 + 5], 19_999.5);
+    let hits = wave.trigger_page_sync(&[2., 0., 0., 0.5, 0., 0.], 0., 0., 600_000., 1).unwrap();
+    assert_eq!(hits[0], 6001.);
+    assert_eq!(hits[1], 49_999.5);
+    assert_eq!(hits.len(), 501);
+    let _ = fs::remove_file(file);
 }

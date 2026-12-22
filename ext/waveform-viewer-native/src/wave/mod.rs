@@ -16,6 +16,7 @@ mod freq;
 mod guides;
 mod ingest;
 mod measure;
+mod timing;
 mod search;
 mod spectrum;
 mod trace;
@@ -1019,28 +1020,24 @@ impl WaveFile {
             .collect())
     }
 
-    fn analysis_range(&mut self, x0: f64, x1: f64) -> (usize, usize) {
+    fn analysis_range(&mut self, x0: f64, x1: f64) -> Result<(usize, usize), String> {
         let n = self.header.rows as usize;
         if n == 0 {
-            return (0, 0);
+            return Ok((0, 0));
         }
-        let mut start = if x0.is_finite() {
-            self.bound_index(x0, false).unwrap_or(0)
+        let start = if x0.is_finite() {
+            self.bound_index(x0, false)?
         } else {
             0
         };
-        let mut end = if x1.is_finite() {
-            self.bound_index(x1, true).unwrap_or(n)
+        let end = if x1.is_finite() {
+            self.bound_index(x1, true)?
         } else {
             n
         };
-        start = start.min(n);
-        end = end.min(n);
-        if end <= start {
-            start = 0;
-            end = n;
-        }
-        (start, end)
+        // Keep an empty interval empty, including gaps between samples.
+        let start = start.min(n);
+        Ok((start, end.clamp(start, n)))
     }
 
     fn stats_sync(
@@ -1049,21 +1046,35 @@ impl WaveFile {
         x0: f64,
         x1: f64,
     ) -> Result<Vec<f64>, String> {
-        let (start, end) = self.analysis_range(x0, x1);
-        let mut out = Vec::with_capacity(channels.len() * measure::MEASURE_FIELDS);
-        for &channel_f in channels {
-            let valid = channel_f.is_finite()
-                && channel_f >= 0.0
-                && self.valid_channel(channel_f as usize);
-            if !valid {
-                for _ in 0..measure::MEASURE_FIELDS {
-                    out.push(f64::NAN);
-                }
+        self.configured_stats_sync(channels, x0, x1, &[])
+    }
+
+    /// Empty options retain the original 20-field API. Detailed results begin
+    /// with [range samples, scanned samples], followed by one record per source.
+    pub fn configured_stats_sync(
+        &mut self, channels: &[f64], x0: f64, x1: f64, options: &[f64],
+    ) -> Result<Vec<f64>, String> {
+        let (start, end) = self.analysis_range(x0, x1)?;
+        let detailed = !options.is_empty();
+        let settings = measure::Settings::parse(if detailed { options } else { &[0., 0., 10., 50., 90., 0.] })?;
+        let fields = if detailed { measure::DETAIL_FIELDS } else { measure::MEASURE_FIELDS };
+        let mut out = Vec::with_capacity(2 + channels.len() * fields);
+        if detailed {
+            let total = end - start;
+            let used = if settings.exact { total } else { total.min(STATS_SAMPLE_LIMIT) };
+            out.extend([total as f64, used as f64]);
+        }
+        for &source in channels {
+            if !source.is_finite() || source < 0.0 || !self.valid_channel(source as usize) {
+                out.extend(std::iter::repeat_n(f64::NAN, fields));
                 continue;
             }
-            let channel = channel_f as usize;
-            let values = measure::measure_channel(self, channel, start, end)?;
-            out.extend_from_slice(&values);
+            let mut row = measure::measure_channel(self, source as usize, start, end, settings)?;
+            if detailed {
+                row[20] = self.sample(source, x0);
+                row[21] = self.sample(source, x1);
+            }
+            out.extend_from_slice(&row[..fields]);
         }
         Ok(out)
     }
@@ -1178,7 +1189,7 @@ impl WaveFile {
         if !channel.is_finite() || channel < 0.0 || !self.valid_channel(channel as usize) {
             return Ok(Vec::new());
         }
-        let (start, end) = self.analysis_range(x0, x1);
+        let (start, end) = self.analysis_range(x0, x1)?;
         let window = if window.is_finite() {
             window.round().clamp(0.0, 4.0) as u8
         } else {
@@ -1195,13 +1206,21 @@ impl WaveFile {
         x0: f64,
         x1: f64,
     ) -> Result<Vec<f64>, String> {
-        let (start, end) = self.analysis_range(x0, x1);
+        let (start, end) = self.analysis_range(x0, x1)?;
         let logic = if logic.is_finite() && logic.round() >= 1.0 {
             1
         } else {
             0
         };
         search::trigger_search(self, conditions, logic, start, end)
+    }
+
+    /// Total matching events and the requested 500-event page.
+    pub fn trigger_page_sync(
+        &mut self, conditions: &[f64], logic: f64, x0: f64, x1: f64, page: usize,
+    ) -> Result<Vec<f64>, String> {
+        let (start, end) = self.analysis_range(x0, x1)?;
+        search::trigger_page(self, conditions, u8::from(logic >= 0.5), start, end, page)
     }
 
     /// Synchronous histogram used by the web API.
@@ -1215,7 +1234,7 @@ impl WaveFile {
         if !channel.is_finite() || channel < 0.0 || !self.valid_channel(channel as usize) {
             return Ok(Vec::new());
         }
-        let (start, end) = self.analysis_range(x0, x1);
+        let (start, end) = self.analysis_range(x0, x1)?;
         let bins = if bins.is_finite() {
             bins.round().clamp(8.0, 256.0) as usize
         } else {
@@ -1407,6 +1426,7 @@ impl WaveFile {
         channels: Vec<f64>,
         x0: f64,
         x1: f64,
+        options: Vec<f64>,
     ) -> Result<Vec<f64>, String> {
         let info = this.with(|wave| {
             if wave.ready() {
@@ -1432,7 +1452,7 @@ impl WaveFile {
                 value_cache: ValueChunkCache::new(VALUE_CACHE_BUDGET_BYTES),
                 tile_cache: LruCache::new(BUCKET_TILE_CACHE),
             };
-            wave.stats_sync(&channels, x0, x1)
+            wave.configured_stats_sync(&channels, x0, x1, &options)
         })
         .await
         .map_err(|error| error.to_string())?
@@ -1483,7 +1503,7 @@ impl WaveFile {
             {
                 return Ok(Vec::new());
             }
-            let (start, end) = wave.analysis_range(x0, x1);
+            let (start, end) = wave.analysis_range(x0, x1)?;
             let window = if window.is_finite() {
                 window.round().clamp(0.0, 4.0) as u8
             } else {
@@ -1500,13 +1520,14 @@ impl WaveFile {
     /// `conditions` is a flat list of 6-value records per condition:
     /// `[channel, mode, op1, value1, op2, value2]`; `mode` 0 = level,
     /// 1 = transition; `op` 0 = `>`, 1 = `<`, 2 = `=`. `logic` 0 = AND,
-    /// 1 = OR. Returns `[truncated, time_us, time_us, ...]`.
+    /// 1 = OR. Returns `[total, time_us, time_us, ...]` for a zero-based page.
     pub async fn trigger_search(
         this: Instance<Self>,
         conditions: Vec<f64>,
         logic: f64,
         x0: f64,
         x1: f64,
+        page: f64,
     ) -> Result<Vec<f64>, String> {
         let info = this.with(|wave| {
             if wave.ready() {
@@ -1532,13 +1553,7 @@ impl WaveFile {
                 value_cache: ValueChunkCache::new(VALUE_CACHE_BUDGET_BYTES),
                 tile_cache: LruCache::new(BUCKET_TILE_CACHE),
             };
-            let (start, end) = wave.analysis_range(x0, x1);
-            let logic = if logic.is_finite() && logic.round() >= 1.0 {
-                1
-            } else {
-                0
-            };
-            search::trigger_search(&mut wave, &conditions, logic, start, end)
+            wave.trigger_page_sync(&conditions, logic, x0, x1, page as usize)
         })
         .await
         .map_err(|error| error.to_string())?
@@ -1584,7 +1599,7 @@ impl WaveFile {
             {
                 return Ok(Vec::new());
             }
-            let (start, end) = wave.analysis_range(x0, x1);
+            let (start, end) = wave.analysis_range(x0, x1)?;
             let bins = if bins.is_finite() {
                 bins.round().clamp(8.0, 256.0) as usize
             } else {
@@ -1738,6 +1753,7 @@ impl WaveFile {
         let xb = self.time_at(i).unwrap_or(f64::NAN);
         let ya = self.value_at(s, i - 1).unwrap_or(f64::NAN);
         let yb = self.value_at(s, i).unwrap_or(f64::NAN);
+        if time == xb { return yb; }
         if !ya.is_finite() || !yb.is_finite() || !(xb > xa) {
             return f64::NAN;
         }

@@ -1,4 +1,4 @@
-import { computed, effect, OffscreenCanvas, Scroll, signal, Text, token, View, type Accessor } from "nsh";
+import { computed, effect, OffscreenCanvas, Scroll, signal, Text, token, View, type Accessor, type Signal } from "nsh";
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import { isDark, type ChartTheme } from "nsh-o11y";
@@ -6,11 +6,13 @@ import {
   channelColor,
   channelIds,
   channelLabel,
-  computeChannelStats,
+  computeChannelStats, formatTimeAdaptive, type MeasurementSettings, type MeasurementResult,
   formatFrequencyHz,
   mathRevision,
   meta,
 } from "./scopeData";
+import type { AnalysisSession } from "./scope/session";
+import { Chip, chipRow, small, settingsText } from "./MeasurementControls";
 import { saveExportFile } from "./exportFile";
 import { formatMetricValue, METRICS } from "./metrics";
 import { FloatingPanel, type FloatingPanelBounds } from "./FloatingPanel";
@@ -21,6 +23,12 @@ export interface ReportPanelProps {
   open: Accessor<boolean>;
   mode?: "overlay" | "window";
   range: Accessor<[number, number]>;
+  settings: Signal<MeasurementSettings>;
+  gateRange: Accessor<[number, number] | null>;
+  gateName: Accessor<string>;
+  exportPlot: () => Promise<Uint8Array>;
+  session: AnalysisSession;
+  follow?: Signal<boolean>;
   visibleChannels: Accessor<boolean[]>;
   channelNames: Accessor<string[]>;
   theme: Accessor<ChartTheme>;
@@ -53,7 +61,28 @@ function exportFolder(): string {
 export function ReportPanel(props: ReportPanelProps) {
   const channelAFallback = signal(0);
   const channelBFallback = signal(1);
-  const data = signal<{ key: string; channels: number[]; rows: number[][] } | null>(null);
+  const data = signal<({ key: string; channels: number[] } & MeasurementResult) | null>(null);
+  const follow = props.follow ?? signal(true);
+  const range = computed<[number, number]>(() => follow() ? props.gateRange() ?? [0,0] : props.range());
+  const rangeName = () => follow() ? props.gateName() : t("scope.gateView");
+  const falling = signal(false);
+  const delay = computed(() => {
+    const current = data();
+    if (!current || current.rows.length < 2 || current.used !== current.total) return null;
+    const [a,b] = current.rows;
+    const index = falling() ? 58 : 57;
+    const dt = b[index] - a[index];
+    if (!Number.isFinite(dt)) return null;
+    const period = a[11];
+    const comparable = period > 0 && Math.abs(period - b[11]) <= period * 0.01 && Math.abs(dt) <= period / 2;
+    return { edge: falling() ? "falling" : "rising", aUs: a[index], bUs: b[index],
+      delayUs: dt, lagDegrees: comparable ? 360 * dt / period : null };
+  });
+  const delayLabel = () => {
+    const item = delay();
+    return t("measure.delay") + "   " + (item ? formatTimeAdaptive(item.delayUs, 6) +
+      "   ·   " + (item.lagDegrees === null ? "—" : item.lagDegrees.toFixed(2) + "°") : "—");
+  };
   const status = signal<{ kind: "info" | "error"; text: string } | null>(null);
   const exporting = signal(false);
   const channelCount = computed(() => meta()?.channels ?? 0);
@@ -96,16 +125,16 @@ export function ReportPanel(props: ReportPanelProps) {
   };
   const requestKey = computed(() => {
     if (props.mode !== "window" && !props.open()) return null;
-    const [x0, x1] = props.range();
+    const [x0, x1] = range();
     if (!(x1 > x0)) return null;
     const a = activeA();
     const b = activeB();
-    return `${x0}|${x1}|${a}|${b}|${mathRevision()}`;
+    return `${x0}|${x1}|${a}|${b}|${mathRevision()}|${JSON.stringify(props.settings())}`;
   });
 
   let timer: number | undefined;
   let busy = false;
-  let pending: { key: string; channels: number[]; range: [number, number] } | null = null;
+  let pending: { settings: MeasurementSettings; key: string; channels: number[]; range: [number, number] } | null = null;
   const runQueue = async () => {
     if (busy) return;
     busy = true;
@@ -113,8 +142,8 @@ export function ReportPanel(props: ReportPanelProps) {
       while (pending) {
         const job = pending;
         pending = null;
-        const rows = await computeChannelStats(job.channels, job.range[0], job.range[1]);
-        if (!pending) data.set({ key: job.key, channels: job.channels, rows });
+        const result = await computeChannelStats(job.channels, job.range[0], job.range[1], job.settings);
+        if (!pending && requestKey() === job.key) data.set({ key: job.key, channels: job.channels, ...result });
       }
     } finally {
       busy = false;
@@ -128,11 +157,11 @@ export function ReportPanel(props: ReportPanelProps) {
       pending = null;
       return;
     }
-    const [x0, x1] = props.range();
+    const [x0, x1] = range();
     const list = [activeA()];
     const b = activeB();
     if (b >= 0) list.push(b);
-    pending = { key, channels: list, range: [x0, x1] };
+    pending = { key, settings: props.settings(), channels: list, range: [x0, x1] };
     timer = setTimeout(() => {
       void runQueue();
     }, 40);
@@ -169,7 +198,7 @@ export function ReportPanel(props: ReportPanelProps) {
     const shownA = current.channels[0] ?? activeA();
     const shownB = current.channels[1] ?? -1;
     return {
-      ready: true,
+      ready: current.rows.some(row => Number.isFinite(row[0])),
       loading,
       rows: current.rows,
       hasB: shownB >= 0 && current.rows.length >= 2,
@@ -178,21 +207,15 @@ export function ReportPanel(props: ReportPanelProps) {
     };
   });
 
-  const spanUs = computed(() => {
-    const [x0, x1] = props.range();
-    return x1 - x0;
-  });
-
   const metricRows = computed(() => {
     const v = view();
     if (!v.ready) return [];
-    const span = spanUs();
     return METRICS.map((metric) => {
       const a = v.rows[0]?.[metric.index];
       const b = v.hasB ? v.rows[1]?.[metric.index] : NaN;
       const delta = Number.isFinite(a) && Number.isFinite(b) ? b - a : NaN;
       const relative = Number.isFinite(delta) && Math.abs(a) > 1e-12 ? (delta / a) * 100 : NaN;
-      return { metric, a, b, delta, relative, span };
+      return { metric, a, b, delta, relative };
     });
   });
 
@@ -204,6 +227,12 @@ export function ReportPanel(props: ReportPanelProps) {
             open={props.open}
             mode="window"
             range={props.range}
+            gateRange={props.gateRange}
+            gateName={props.gateName}
+            exportPlot={props.exportPlot}
+            session={props.session}
+            settings={props.settings}
+            follow={follow}
             visibleChannels={props.visibleChannels}
             channelNames={props.channelNames}
             theme={props.theme}
@@ -228,7 +257,7 @@ export function ReportPanel(props: ReportPanelProps) {
     const v = view();
     if (!v.ready || v.loading || !v.rows.length) return null;
     const current = meta();
-    const [x0, x1] = props.range();
+    const [x0, x1] = range();
     const a = v.channelA;
     const b = v.channelB;
     const names = props.channelNames();
@@ -254,7 +283,9 @@ export function ReportPanel(props: ReportPanelProps) {
       version: "1.0",
       generatedAt: new Date().toISOString(),
       source: current?.path ? pathParts(current.path).base.replace(/\.wfm$/i, "") : "",
-      range: { startUs: x0, endUs: x1 },
+      range: { startUs: x0, endUs: x1, name: rangeName() },
+      measurement: { ...props.settings(), used: data()?.used, total: data()?.total },
+      firstEdge: delay(),
       sampleStepUs: current?.step ?? null,
       sampleRateHz: current && current.step > 0 ? 1_000_000 / current.step : null,
       channels: channelsOut,
@@ -263,19 +294,21 @@ export function ReportPanel(props: ReportPanelProps) {
     };
   };
 
-  const exportFile = async (kind: "json" | "csv" | "png") => {
+  const exportFile = async (kind: "json" | "csv" | "png" | "wave") => {
     if (exporting()) return;
     const report = buildReport();
-    if (!report) return;
+    if (!report && kind !== "wave") return;
     exporting.set(true);
     status.set(null);
     try {
       const folder = exportFolder();
-      const filename = kind === "json" ? "metrics.json" : kind === "csv" ? "metrics.csv" : "report.png";
+      const filename = kind === "json" ? "metrics.json" : kind === "csv" ? "metrics.csv" : kind === "wave" ? "waveform.png" : "report.png";
       const path = `${folder}/${filename}`;
       const mime = kind === "json" ? "application/json" : kind === "csv" ? "text/csv" : "image/png";
       let bytes: Uint8Array;
-      if (kind === "json") {
+      if (kind === "wave" || !report) {
+        bytes = await props.exportPlot();
+      } else if (kind === "json") {
         bytes = new TextEncoder().encode(JSON.stringify(report, null, 2));
       } else if (kind === "csv") {
         const rows: string[][] = [["Metric", "Unit", "A", "B", "B-A", "RelativePct"]];
@@ -293,6 +326,13 @@ export function ReportPanel(props: ReportPanelProps) {
             relative !== null ? String(relative) : "",
           ]);
         }
+        rows.push(["Start", "µs", String(report.range.startUs)], ["End", "µs", String(report.range.endUs)],
+          ["Samples processed", "points", String(report.measurement.used)], ["Samples in range", "points", String(report.measurement.total)],
+          ["Thresholds", report.measurement.absolute ? "V" : "%", ...report.measurement.levels.map(String)],
+          ["Hysteresis", report.measurement.absolute ? "V" : "%", String(report.measurement.hysteresis)]);
+        if (report.firstEdge) rows.push(["First " + report.firstEdge.edge + " edge", "µs",
+          String(report.firstEdge.aUs), String(report.firstEdge.bUs), String(report.firstEdge.delayUs)],
+          ["Lag", "deg", report.firstEdge.lagDegrees === null ? "" : String(report.firstEdge.lagDegrees)]);
         const text = `\uFEFF${rows.map((row) => row.join(",")).join("\r\n")}\r\n`;
         bytes = new TextEncoder().encode(text);
       } else {
@@ -314,7 +354,8 @@ export function ReportPanel(props: ReportPanelProps) {
           44,
           96,
         );
-        const span = report.range.endUs - report.range.startUs;
+        cx.fillText(`Samples: ${report.measurement.used}/${report.measurement.total}    Levels: ${settingsText(report.measurement)}`, 44, 114);
+        if (report.firstEdge) cx.fillText(`First ${report.firstEdge.edge} B-A: ${formatTimeAdaptive(report.firstEdge.delayUs, 6)}    Lag: ${report.firstEdge.lagDegrees?.toFixed(2) ?? "—"}°`, 44, 744);
         const xA = 300;
         const xB = 500;
         const xD = 700;
@@ -338,15 +379,15 @@ export function ReportPanel(props: ReportPanelProps) {
           cx.fillText(metric.name, 44, y);
           const a = report.channels[0]?.values[metric.name];
           const b = report.channels[1]?.values[metric.name];
-          cx.fillText(formatMetricValue(typeof a === "number" ? a : undefined, metric.unit, span), xA, y);
+          cx.fillText(formatMetricValue(typeof a === "number" ? a : undefined, metric.unit), xA, y);
           if (report.channels[1]) {
-            cx.fillText(formatMetricValue(typeof b === "number" ? b : undefined, metric.unit, span), xB, y);
+            cx.fillText(formatMetricValue(typeof b === "number" ? b : undefined, metric.unit), xB, y);
           }
           const diff = report.diff[metric.name];
           if (diff && diff.delta !== null) {
             const sign = diff.delta >= 0 ? "+" : "";
             const relative = diff.relativePct !== null ? ` (${diff.relativePct >= 0 ? "+" : ""}${diff.relativePct.toFixed(2)}%)` : "";
-            cx.fillText(`${sign}${formatMetricValue(diff.delta, metric.unit, span)}${relative}`, xD, y);
+            cx.fillText(`${sign}${formatMetricValue(diff.delta, metric.unit)}${relative}`, xD, y);
           } else {
             cx.fillText("—", xD, y);
           }
@@ -375,8 +416,8 @@ export function ReportPanel(props: ReportPanelProps) {
   };
 
   const exportButton = (
-    kind: "json" | "csv" | "png",
-    labelKey: "report.exportJson" | "report.exportCsv" | "report.exportPng",
+    kind: "json" | "csv" | "png" | "wave",
+    labelKey: "report.exportWave" | "report.exportJson" | "report.exportCsv" | "report.exportPng",
     disabled: boolean,
   ) => (
     <View
@@ -455,6 +496,20 @@ export function ReportPanel(props: ReportPanelProps) {
       onPopout={props.mode === "window" ? undefined : openInWindow}
       content={() => (
         <View style={{ flex: 1, minHeight: 0, flexDirection: "column", gap: 7 }}>
+          <View style={chipRow}>
+            <Chip id="report-follow" title={t("measure.follow")} selected={follow()} run={() => follow.set(true)} />
+            <Chip id="report-view" title={t("scope.gateView")} selected={!follow()} run={() => follow.set(false)} />
+            <Chip id="report-exact" title={t("measure.exact")} selected={props.settings().exact}
+              run={() => props.settings.set({ ...props.settings(), exact: !props.settings().exact })} />
+          </View>
+          <Text testID="report-range" style={small}>{rangeName() + (range()[1] > range()[0] ?
+            " · " + formatTimeAdaptive(range()[0], 10) + " – " + formatTimeAdaptive(range()[1], 10) : "")}</Text>
+          <If when={view().ready && !view().loading}>
+            <Text style={small}>{t("measure.points", { used: data()?.used ?? 0, total: data()?.total ?? 0 }) + " · " + settingsText(props.settings())}</Text>
+            <If when={data()?.total !== data()?.used}>
+              <Text style={small}>{t("measure.estimate")}</Text>
+            </If>
+          </If>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
             <Text class="text-muted-foreground" style={{ fontSize: 10, color: token("muted-foreground") }}>
               A
@@ -560,6 +615,12 @@ export function ReportPanel(props: ReportPanelProps) {
           </View>
 
           <Scroll style={{ flex: 1 }}>
+            <If when={view().hasB && !view().loading && data()?.total === data()?.used}>
+              <View style={chipRow}>
+                <Chip id="report-edge" title={falling() ? "↓" : "↑"} run={() => falling.set(!falling())} />
+                <Text testID="report-delay" style={{ fontSize: 12, color: token("foreground") }}>{delayLabel()}</Text>
+              </View>
+            </If>
             <View testID="report-table" style={{ flexDirection: "column", gap: 1 }}>
               <View
                 style={{
@@ -594,13 +655,13 @@ export function ReportPanel(props: ReportPanelProps) {
               </View>
               <If when={!view().ready}>
                 <Text testID="report-loading" class="text-muted-foreground" style={{ fontSize: 11, paddingTop: 6, color: token("muted-foreground") }}>
-                  {t("scope.calculating")}
+                  {!requestKey() ? (props.gateRange() ? t("scope.gateZero") : t("scope.gateMissing")) : view().loading ? t("scope.calculating") : view().rows.length ? t("scope.gateEmpty") : t("scope.gateError")}
                 </Text>
               </If>
               <If when={view().ready}>
                 <Each of={metricRows()}>
                   {(item) => {
-                    const { metric, a, b, delta, relative, span } = item();
+                    const { metric, a, b, delta, relative } = item();
                     return (
                       <View
                         testID={`report-metric-${metric.name}`}
@@ -617,18 +678,18 @@ export function ReportPanel(props: ReportPanelProps) {
                           {metric.name}
                         </Text>
                         <Text class="text-foreground" style={{ flex: 1, fontSize: 11, fontVariant: ["tabular-nums"], color: token("foreground") }}>
-                          {formatMetricValue(Number.isFinite(a) ? a : undefined, metric.unit, span)}
+                          {formatMetricValue(Number.isFinite(a) ? a : undefined, metric.unit)}
                         </Text>
                         <If when={view().hasB}>
                           <Text class="text-foreground" style={{ flex: 1, fontSize: 11, fontVariant: ["tabular-nums"], color: token("foreground") }}>
-                            {formatMetricValue(Number.isFinite(b) ? b : undefined, metric.unit, span)}
+                            {formatMetricValue(Number.isFinite(b) ? b : undefined, metric.unit)}
                           </Text>
                           <Text
                             class="text-foreground"
                             style={{ flex: 1, fontSize: 11, fontVariant: ["tabular-nums"], color: token("foreground") }}
                           >
                             {Number.isFinite(delta)
-                              ? `${delta >= 0 ? "+" : ""}${formatMetricValue(delta, metric.unit, span)}${
+                              ? `${delta >= 0 ? "+" : ""}${formatMetricValue(delta, metric.unit)}${
                                   Number.isFinite(relative) ? ` (${relative >= 0 ? "+" : ""}${relative.toFixed(1)}%)` : ""
                                 }`
                               : "—"}
@@ -649,7 +710,18 @@ export function ReportPanel(props: ReportPanelProps) {
             {exportButton("json", "report.exportJson", !view().ready || view().loading)}
             {exportButton("csv", "report.exportCsv", !view().ready || view().loading)}
             {exportButton("png", "report.exportPng", !view().ready || view().loading)}
+            {exportButton("wave", "report.exportWave", false)}
           </View>
+          <View style={chipRow}>
+            <Chip id="session-save" title={t("session.save")} run={() => void props.session.run("save")} />
+            <Chip id="session-restore" title={t("session.restore")} run={() => void props.session.run("restore")} />
+            <If when={props.session.canRevert()}>
+              <Chip id="session-revert" title={t("session.revert")} run={() => void props.session.run("revert")} />
+            </If>
+          </View>
+          <If when={!!props.session.status()}>
+            <Text testID="session-status" style={small}>{props.session.status()}</Text>
+          </If>
           <If when={status() !== null}>
             <Text
               testID="report-status"

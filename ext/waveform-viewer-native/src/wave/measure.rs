@@ -4,7 +4,7 @@
 //! `h6022-dsp/src/measure.rs` (Apache-2.0), reworked to read chunked `.wfm`
 //! ranges instead of an in-memory sample buffer.
 
-use super::{STATS_SAMPLE_LIMIT, STATS_WINDOW_SAMPLES, STATS_WINDOWS, WaveFile, freq};
+use super::{STATS_SAMPLE_LIMIT, STATS_WINDOW_SAMPLES, STATS_WINDOWS, WaveFile};
 
 /// Number of `f64` values returned per channel by [`WaveFile::stats`].
 pub(crate) const MEASURE_FIELDS: usize = 20;
@@ -37,13 +37,6 @@ const MIN_SIGNAL_STEPS: f32 = 4.0;
 struct Segment {
     times: Vec<f64>,
     values: Vec<f32>,
-}
-
-#[derive(Clone, Copy)]
-struct Edge {
-    rising: bool,
-    base: usize,
-    t: f64,
 }
 
 fn collect_segment(
@@ -115,15 +108,7 @@ fn collect_segments(
 
 /// Minimum positive difference between distinct sample values. Ideal
 /// two-level signals return zero, while quantized noise has a visible step.
-fn quantum(segments: &[Segment]) -> f32 {
-    let mut values: Vec<f32> = Vec::new();
-    for segment in segments {
-        for &value in &segment.values {
-            if value.is_finite() {
-                values.push(value);
-            }
-        }
-    }
+fn quantum(mut values: Vec<f32>) -> f32 {
     if values.len() < 3 {
         return 0.0;
     }
@@ -140,46 +125,6 @@ fn quantum(segments: &[Segment]) -> f32 {
         .min(f32::MAX)
 }
 
-/// Stable high and low levels: the histogram mode in the upper and lower half
-/// of the sample range, averaged over the winning bin.
-fn levels(segments: &[Segment], vmin: f32, vmax: f32) -> (f32, f32) {
-    if !vmin.is_finite() || !vmax.is_finite() || !(vmax > vmin) {
-        return (vmin, vmin);
-    }
-    let span = vmax - vmin;
-    let mut counts = [0u64; BINS];
-    let mut sums = [0.0f64; BINS];
-    for segment in segments {
-        for &value in &segment.values {
-            if !value.is_finite() {
-                continue;
-            }
-            let bin = (((value - vmin) / span) * (BINS - 1) as f32).floor();
-            let index = bin.clamp(0.0, (BINS - 1) as f32) as usize;
-            counts[index] += 1;
-            sums[index] += f64::from(value);
-        }
-    }
-    let mid = BINS / 2;
-    let top_bin = (mid..BINS)
-        .max_by_key(|&index| counts[index])
-        .unwrap_or(BINS - 1);
-    let base_bin = (0..=mid)
-        .max_by_key(|&index| counts[index])
-        .unwrap_or(0);
-    let top = if counts[top_bin] > 0 {
-        (sums[top_bin] / counts[top_bin] as f64) as f32
-    } else {
-        vmax
-    };
-    let base = if counts[base_bin] > 0 {
-        (sums[base_bin] / counts[base_bin] as f64) as f32
-    } else {
-        vmin
-    };
-    (top, base)
-}
-
 #[inline]
 pub(super) fn crossing_time(t0: f64, v0: f32, t1: f64, v1: f32, threshold: f32) -> f64 {
     if !(t1 > t0) {
@@ -194,85 +139,42 @@ pub(super) fn crossing_time(t0: f64, v0: f32, t1: f64, v1: f32, threshold: f32) 
     t0 + (t1 - t0) * fraction
 }
 
-fn collect_edges(segment: &Segment, mid: f32) -> Vec<Edge> {
-    let n = segment.times.len().min(segment.values.len());
-    let mut edges = Vec::new();
-    let mut previous_valid = false;
-    let mut previous_value = 0.0f32;
-    for i in 0..n {
-        let value = segment.values[i];
-        let time = segment.times[i];
-        if !value.is_finite() || !time.is_finite() {
-            previous_valid = false;
-            continue;
-        }
-        if previous_valid {
-            let pv = previous_value;
-            let pt = segment.times[i - 1];
-            if pv <= mid && value > mid {
-                edges.push(Edge {
-                    rising: true,
-                    base: i - 1,
-                    t: crossing_time(pt, pv, time, value, mid),
-                });
-            } else if pv >= mid && value < mid {
-                edges.push(Edge {
-                    rising: false,
-                    base: i - 1,
-                    t: crossing_time(pt, pv, time, value, mid),
-                });
-            }
-        }
-        previous_valid = true;
-        previous_value = value;
-    }
-    edges
+pub(super) const DETAIL_FIELDS: usize = MEASURE_FIELDS + 2 + 5 * 7 + 2;
+
+#[derive(Clone, Copy)]
+pub(super) struct Settings {
+    pub exact: bool,
+    absolute: bool,
+    levels: [f32; 4],
 }
 
-/// Find the nearest threshold crossing pair starting from the pair whose second
-/// sample index is `start_pair`, scanning forward or backward.
-fn find_crossing(
-    segment: &Segment,
-    start_pair: usize,
-    threshold: f32,
-    rising: bool,
-    forward: bool,
-) -> Option<f64> {
-    let n = segment.times.len().min(segment.values.len());
-    if n < 2 {
-        return None;
-    }
-    let max_pair = n - 1;
-    let start = start_pair.clamp(1, max_pair);
-    let check = |i: usize| -> Option<f64> {
-        let v0 = segment.values[i - 1];
-        let v1 = segment.values[i];
-        let t0 = segment.times[i - 1];
-        let t1 = segment.times[i];
-        if !v0.is_finite() || !v1.is_finite() || !t0.is_finite() || !t1.is_finite() {
-            return None;
-        }
-        let hit = if rising {
-            v0 <= threshold && v1 > threshold
-        } else {
-            v0 >= threshold && v1 < threshold
+impl Settings {
+    pub fn parse(options: &[f64]) -> Result<Self, String> {
+        let [exact, absolute, low, mid, high, hyst] = *options else {
+            return Err("Invalid measurement settings".into());
         };
-        hit.then(|| crossing_time(t0, v0, t1, v1, threshold))
-    };
-    if forward {
-        for i in start..=max_pair {
-            if let Some(time) = check(i) {
-                return Some(time);
-            }
+        if !options.iter().all(|x| (*x as f32).is_finite())
+            || !(low < mid && mid < high)
+            || hyst < 0.0
+            || hyst > (mid - low).min(high - mid)
+            || (absolute == 0.0 && (low < 0.0 || high > 100.0))
+        {
+            return Err("Invalid measurement thresholds".into());
         }
-    } else {
-        for i in (1..=start).rev() {
-            if let Some(time) = check(i) {
-                return Some(time);
-            }
-        }
+        Ok(Self {
+            exact: exact != 0.0,
+            absolute: absolute != 0.0,
+            levels: [low as f32, mid as f32, high as f32, hyst as f32],
+        })
     }
-    None
+
+    fn thresholds(self, base: f32, amp: f32) -> [f32; 4] {
+        if self.absolute {
+            return self.levels;
+        }
+        let [lo, mid, hi, h] = self.levels.map(|p| amp * (p / 100.0));
+        [base + lo, base + mid, base + hi, h]
+    }
 }
 
 pub(super) fn measure_channel(
@@ -280,188 +182,138 @@ pub(super) fn measure_channel(
     channel: usize,
     start: usize,
     end: usize,
-) -> Result<[f64; MEASURE_FIELDS], String> {
-    let mut out = [f64::NAN; MEASURE_FIELDS];
-    out[RISING_EDGES] = 0.0;
-    out[FALLING_EDGES] = 0.0;
+    options: Settings,
+) -> Result<[f64; DETAIL_FIELDS], String> {
+    let mut out = [f64::NAN; DETAIL_FIELDS];
     if end <= start {
         return Ok(out);
     }
-    let segments = collect_segments(wave, channel, start, end)?;
-    let mut vmin = f32::INFINITY;
-    let mut vmax = f32::NEG_INFINITY;
-    let mut sum = 0.0f64;
-    let mut sumsq = 0.0f64;
+    // Small ranges and previews are read once. Full-resolution scans use
+    // three bounded passes: extrema, level histogram, and timed crossings.
+    let stream = options.exact && end - start > STATS_SAMPLE_LIMIT;
+    let cached = if stream {
+        Vec::new()
+    } else {
+        collect_segments(wave, channel, start, end)?
+    };
+    let mut visit = |consume: &mut dyn FnMut(&Segment, bool)| -> Result<(), String> {
+        if stream {
+            for pos in (start..end).step_by(super::CHUNK_ROWS) {
+                let stop = (pos + super::CHUNK_ROWS).min(end);
+                let block = collect_segment(wave, channel, pos, stop)?;
+                if block.values.len() != stop - pos {
+                    return Err("Incomplete measurement block".into());
+                }
+                consume(&block, false);
+            }
+        } else {
+            for segment in &cached {
+                consume(segment, true);
+            }
+        }
+        Ok(())
+    };
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
     let mut count = 0u64;
-    for segment in &segments {
-        for &value in &segment.values {
-            if !value.is_finite() {
+    let mut mean = 0.0;
+    let mut m2 = 0.0;
+    let mut quantum_sample = Vec::new();
+    visit(&mut |segment, _| {
+        for &v in &segment.values {
+            if !v.is_finite() {
                 continue;
             }
-            if value < vmin {
-                vmin = value;
-            }
-            if value > vmax {
-                vmax = value;
-            }
-            let wide = f64::from(value);
-            sum += wide;
-            sumsq += wide * wide;
+            min = min.min(v);
+            max = max.max(v);
             count += 1;
+            let diff = f64::from(v) - mean;
+            mean += diff / count as f64;
+            m2 += diff * (f64::from(v) - mean);
+            // Bounded estimate used only for automatic quantization rejection.
+            if quantum_sample.len() < STATS_SAMPLE_LIMIT {
+                quantum_sample.push(v);
+            }
         }
-    }
-    if count == 0 || !vmin.is_finite() || !vmax.is_finite() {
+    })?;
+    if count == 0 {
         return Ok(out);
     }
-    let mean = sum / count as f64;
-    let rms = (sumsq / count as f64).sqrt();
-    let ac_rms = (rms * rms - mean * mean).max(0.0).sqrt();
-    let (vtop, vbase) = levels(&segments, vmin, vmax);
-    let vamp = vtop - vbase;
-    let vpp = vmax - vmin;
-    let mid = (vtop + vbase) / 2.0;
-
-    out[VMIN] = f64::from(vmin);
-    out[VMAX] = f64::from(vmax);
-    out[VPP] = f64::from(vpp);
+    let span = max - min;
+    let mut counts = [0u64; BINS];
+    let mut sums = [0.0; BINS];
+    if span > 0.0 {
+        visit(&mut |segment, _| {
+            for &v in &segment.values {
+                if !v.is_finite() {
+                    continue;
+                }
+                let index = ((((v - min) / span) * (BINS - 1) as f32) as usize).min(BINS - 1);
+                counts[index] += 1;
+                sums[index] += f64::from(v);
+            }
+        })?;
+    }
+    let level = |range: std::ops::Range<usize>, fallback| {
+        let bin = range.max_by_key(|&i| counts[i]).unwrap();
+        if counts[bin] > 0 {
+            (sums[bin] / counts[bin] as f64) as f32
+        } else {
+            fallback
+        }
+    };
+    let top = level(BINS / 2..BINS, max);
+    let base = level(0..BINS / 2 + 1, min);
+    let amp = top - base;
+    out[VMIN] = f64::from(min);
+    out[VMAX] = f64::from(max);
+    out[VPP] = f64::from(span);
     out[VMEAN] = mean;
-    out[VRMS] = rms;
-    out[AC_RMS] = ac_rms;
-    out[VTOP] = f64::from(vtop);
-    out[VBASE] = f64::from(vbase);
-    out[VAMP] = f64::from(vamp);
-
-    let mut above = 0u64;
-    let mut total = 0u64;
-    for segment in &segments {
-        for &value in &segment.values {
-            if !value.is_finite() {
-                continue;
-            }
-            total += 1;
-            if value > mid {
-                above += 1;
-            }
-        }
-    }
-    if vpp > 1e-12 && total > 0 {
-        out[DUTY_PCT] = above as f64 / total as f64 * 100.0;
-    }
-
-    let quantum = quantum(&segments);
-    let is_signal = vamp > 0.0 && vamp >= MIN_SIGNAL_STEPS * quantum;
-    if !is_signal {
+    out[AC_RMS] = (m2 / count as f64).max(0.0).sqrt();
+    out[VRMS] = out[AC_RMS].hypot(mean);
+    out[VTOP] = f64::from(top);
+    out[VBASE] = f64::from(base);
+    out[VAMP] = f64::from(amp);
+    out[RISING_EDGES] = 0.0;
+    out[FALLING_EDGES] = 0.0;
+    if !options.absolute && (amp <= 0.0 || amp < MIN_SIGNAL_STEPS * quantum(quantum_sample)) {
         return Ok(out);
     }
-    out[OVERSHOOT_PCT] = f64::from((vmax - vtop) / vamp * 100.0);
-    out[PRESHOOT_PCT] = f64::from((vbase - vmin) / vamp * 100.0);
-
-    let lo = vbase + 0.1 * vamp;
-    let hi = vbase + 0.9 * vamp;
-    let mut rising_edges = 0u64;
-    let mut falling_edges = 0u64;
-    let mut period_sum = 0.0f64;
-    let mut period_count = 0u64;
-    let mut rise_sum = 0.0f64;
-    let mut rise_count = 0u64;
-    let mut fall_sum = 0.0f64;
-    let mut fall_count = 0u64;
-    let mut pos_sum = 0.0f64;
-    let mut pos_count = 0u64;
-    let mut neg_sum = 0.0f64;
-    let mut neg_count = 0u64;
-
-    for segment in &segments {
-        let edges = collect_edges(segment, mid);
-        if edges.is_empty() {
-            continue;
+    if amp > 0.0 {
+        out[OVERSHOOT_PCT] = f64::from((max - top) / amp * 100.0);
+        out[PRESHOOT_PCT] = f64::from((base - min) / amp * 100.0);
+    }
+    let levels = options.thresholds(base, amp);
+    let mut timing = super::timing::Timing::default();
+    visit(&mut |segment, discontinuous| {
+        if discontinuous {
+            timing.gap();
         }
-        let mut rising_times: Vec<f64> = Vec::new();
-        let mut pending_rise: Option<f64> = None;
-        let mut pending_fall: Option<f64> = None;
-        for edge in &edges {
-            if edge.rising {
-                rising_edges += 1;
-                rising_times.push(edge.t);
-                if let Some(t_fall) = pending_fall.take() {
-                    let dt = edge.t - t_fall;
-                    if dt > 0.0 {
-                        neg_sum += dt;
-                        neg_count += 1;
-                    }
-                }
-                pending_rise = Some(edge.t);
-            } else {
-                falling_edges += 1;
-                if let Some(t_rise) = pending_rise.take() {
-                    let dt = edge.t - t_rise;
-                    if dt > 0.0 {
-                        pos_sum += dt;
-                        pos_count += 1;
-                    }
-                }
-                pending_fall = Some(edge.t);
-            }
+        for (&time, &v) in segment.times.iter().zip(&segment.values) {
+            timing.push(time, v, levels);
         }
-        for period in freq::active_rising_periods(&rising_times) {
-            period_sum += period;
-            period_count += 1;
-        }
-        let pair_start = 1usize;
-        for edge in &edges {
-            let start_pair = edge.base + 1;
-            if edge.rising {
-                let t_lo = find_crossing(segment, start_pair.max(pair_start), lo, true, false);
-                let t_hi = find_crossing(segment, start_pair.max(pair_start), hi, true, true);
-                if let (Some(t_lo), Some(t_hi)) = (t_lo, t_hi) {
-                    if t_hi > t_lo {
-                        rise_sum += t_hi - t_lo;
-                        rise_count += 1;
-                    }
-                }
-            } else {
-                let t_hi = find_crossing(segment, start_pair.max(pair_start), hi, false, false);
-                let t_lo = find_crossing(segment, start_pair.max(pair_start), lo, false, true);
-                if let (Some(t_hi), Some(t_lo)) = (t_hi, t_lo) {
-                    if t_lo > t_hi {
-                        fall_sum += t_lo - t_hi;
-                        fall_count += 1;
-                    }
-                }
-            }
-        }
+    })?;
+    timing.gap();
+    out[RISING_EDGES] = timing.edges[0] as f64;
+    out[FALLING_EDGES] = timing.edges[1] as f64;
+    for (i, metric) in [
+        PERIOD_US,
+        RISE_TIME_US,
+        FALL_TIME_US,
+        PULSE_WIDTH_POS_US,
+        PULSE_WIDTH_NEG_US,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        out[metric] = timing.stats[i].average();
+        let at = MEASURE_FIELDS + 2 + i * 7;
+        out[at..at + 7].copy_from_slice(&timing.stats[i].fields());
     }
-
-    out[RISING_EDGES] = rising_edges as f64;
-    out[FALLING_EDGES] = falling_edges as f64;
-    if period_count > 0 {
-        let period = period_sum / period_count as f64;
-        out[PERIOD_US] = period;
-        if period > 0.0 {
-            out[FREQUENCY_HZ] = 1_000_000.0 / period;
-            if pos_count > 0 {
-                let width = pos_sum / pos_count as f64;
-                if width > 0.0 && width <= period * 1.05 {
-                    out[DUTY_PCT] = (width / period * 100.0).min(100.0);
-                }
-            }
-        }
-    }
-    if rise_count > 0 {
-        out[RISE_TIME_US] = rise_sum / rise_count as f64;
-    }
-    if fall_count > 0 {
-        out[FALL_TIME_US] = fall_sum / fall_count as f64;
-    }
-    if pos_count > 0 {
-        out[PULSE_WIDTH_POS_US] = pos_sum / pos_count as f64;
-    }
-    if neg_count > 0 {
-        out[PULSE_WIDTH_NEG_US] = neg_sum / neg_count as f64;
-    }
-    if !out[DUTY_PCT].is_finite() && pos_count > 0 && neg_count > 0 && pos_sum + neg_sum > 0.0 {
-        out[DUTY_PCT] = pos_sum / (pos_sum + neg_sum) * 100.0;
-    }
+    out[FREQUENCY_HZ] = 1_000_000.0 / out[PERIOD_US];
+    out[DUTY_PCT] = timing.duty();
+    out[DETAIL_FIELDS - 2] = timing.first[0].unwrap_or(f64::NAN);
+    out[DETAIL_FIELDS - 1] = timing.first[1].unwrap_or(f64::NAN);
     Ok(out)
 }
 

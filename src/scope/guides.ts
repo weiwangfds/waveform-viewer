@@ -1,4 +1,5 @@
-import { formatTimeAdaptive } from "../scopeData";
+import { t } from "nsh/i18n";
+import { formatFrequencyHz, formatTimeAdaptive } from "../scopeData";
 import { formatVoltage, voltageUnitFor } from "./rangeSettings";
 
 export function guideStorageKey(path: string): string {
@@ -23,6 +24,7 @@ export interface Dimension {
   a: number;
   b: number;
   pinnedSlot?: number;
+  linked?: boolean;
   auto: boolean; // higher value first, otherwise a − b
   anchor: { channel: number; value: number }; // voltage for Δt, time for ΔV
   color?: number;
@@ -85,12 +87,62 @@ export function parseGuides(raw: string | null): GuideState {
       const color = validColor(d.color);
       return color === undefined && d.color === undefined ? d : { ...d, color };
     });
+    for (const d of dimensions) {
+      if (d.linked !== true || lines.find(l => l.id === d.a)?.axis !== "x" ||
+          dimensions.some(o => o !== d && [o.a, o.b].some(k => k === d.a || k === d.b))) delete d.linked;
+    }
     let nextId = Number.isSafeInteger(state.nextId) ? Math.max(1, state.nextId) : 1;
     for (const id of ids) nextId = Math.max(nextId, id + 1);
     return { frames: frames.filter(f => lines.some(l => l.frame === f.id)), lines, dimensions, nextId };
   } catch {
     return emptyGuides();
   }
+}
+
+export function deleteGuideLabel(state: GuideState, line: Guide) {
+  const count = state.dimensions.filter(d => d.a === line.id || d.b === line.id).length;
+  return t(count ? "guide.deleteLinked" : "guide.delete", { name: line.label, count });
+}
+
+export function parseGuideTime(text: string, span: number): number | null {
+  const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(ps|ns|[uµμ]s|ms|s)?$/i.exec(text.trim());
+  if (!match) return null;
+  // Shift the decimal exponent before converting to avoid rounding twice.
+  const powers: Record<string, number> = { ps: -6, ns: -3, us: 0, ms: 3, s: 6 };
+  const [mantissa, exponent = "0"] = match[1].toLowerCase().split("e");
+  const power = powers[(match[2] ?? "us").toLowerCase().replace(/[µμ]/, "u")];
+  const time = Number(mantissa + "e" + (Number(exponent) + power));
+  return Number.isFinite(time) && time >= 0 && time <= span ? time : null;
+}
+
+export interface MeasurementGate {
+  id: number;
+  label: string;
+  range: [number, number];
+  reversed: boolean;
+  first: string;
+  second: string;
+}
+
+export function measurementGates(state: GuideState): MeasurementGate[] {
+  const lines = new Map(state.lines.map(line => [line.id, line]));
+  const gates: MeasurementGate[] = [];
+  for (const d of state.dimensions) {
+    const a = lines.get(d.a);
+    const b = lines.get(d.b);
+    if (a?.axis !== "x" || b?.axis !== "x") continue;
+    const frame = state.frames.find(f => f.id === a.frame);
+    if (frame?.hidden) continue;
+    const [left, right] = a.value <= b.value ? [a, b] : [b, a];
+    // Stable endpoint columns, independent of subtraction order or crossing.
+    const [first, second] = a.id < b.id ? [a, b] : [b, a];
+    gates.push({
+      first: first.label, second: second.label, reversed: first === right,
+      id: d.id, label: (frame ? frame.name + " · " : "") + first.label + " ↔ " + second.label,
+      range: [left.value, right.value],
+    });
+  }
+  return gates;
 }
 
 export function removeGuideItem(state: GuideState, id: number): GuideState {
@@ -116,12 +168,13 @@ export function operands(lines: Guide[], d: Dimension): [Guide, Guide] {
   return d.auto && a.value < b.value ? [b, a] : [a, b];
 }
 
-export function dimensionText(lines: Guide[], d: Dimension): string {
+export function dimensionText(lines: Guide[], d: Dimension, showReciprocal = false): string {
   const [a, b] = operands(lines, d);
   const delta = a.value - b.value;
   const value = a.axis === "x" ? "Δt " + formatTimeAdaptive(delta, 6)
     : "ΔV " + formatVoltage(delta, voltageUnitFor(delta, delta));
-  return `${a.label} − ${b.label}   ${value}`;
+  const extra = showReciprocal && a.axis === "x" ? "\n1/|Δt|  " + formatFrequencyHz(1e6 / Math.abs(delta)) : "";
+  return (d.linked ? "⇆  " : "") + `${a.label} − ${b.label}   ${value}${extra}`;
 }
 
 export function guideValue(line: Guide, voltage: (channel: number, value: number) => string): string {
@@ -192,4 +245,48 @@ export function guideInk(line: Guide, state: GuideState, dark: boolean): string 
   if (isValidColor(line.color)) return inkOf(COLOR_CHOICES[line.color], dark);
   const owner = state.dimensions.find(d => d.a === line.id || d.b === line.id);
   return owner ? dimensionInk(owner, state, dark) : inkOf(AXIS_INK[line.axis], dark);
+}
+
+export function linkedPair(state: GuideState, lineId: number) {
+  return state.dimensions.find(d => d.linked && (d.a === lineId || d.b === lineId));
+}
+
+export function linkLabel(state: GuideState, d: Dimension) {
+  const shared = state.dimensions.some(other => other.id !== d.id &&
+    (other.a === d.a || other.a === d.b || other.b === d.a || other.b === d.b));
+  return t(d.linked ? "guide.unlink" : shared ? "guide.linkCopy" : "guide.link");
+}
+
+// Detach shared endpoints on the pair being linked, keeping the originals
+// and any other measurements in place. The measurement id stays stable.
+export function togglePairLink(state: GuideState, id: number): GuideState {
+  const pair = state.dimensions.find(d => d.id === id);
+  if (!pair || state.lines.find(l => l.id === pair.a)?.axis !== "x") return state;
+  const lines = [...state.lines];
+  let nextId = state.nextId;
+  const endpoint = (key: number) => {
+    if (pair.linked || !state.dimensions.some(d => d.id !== id && (d.a === key || d.b === key))) return key;
+    const original = lines.find(l => l.id === key)!;
+    const copy = { ...original, id: nextId++, label: nextLabel(lines, "x"), copiedFrom: undefined };
+    lines.push(copy);
+    return copy.id;
+  };
+  const item = { ...pair, a: endpoint(pair.a), b: endpoint(pair.b), linked: !pair.linked };
+  return { ...state, nextId, lines, dimensions: state.dimensions.map(d => d.id === id ? item : d) };
+}
+
+export function linkedMove(state: GuideState, line: Guide, span: number, clamp: boolean): GuideState | null {
+  const pair = linkedPair(state, line.id);
+  if (!pair) return null;
+  const original = state.lines.find(l => l.id === line.id)!;
+  const other = state.lines.find(l => l.id === (pair.a === line.id ? pair.b : pair.a))!;
+  const frame = state.frames.find(f => f.id === line.frame);
+  const low = (frame?.start ?? 0) - Math.min(original.value, other.value);
+  const high = (frame?.end ?? span) - Math.max(original.value, other.value);
+  const wanted = line.value - original.value;
+  if (!clamp && (wanted < low || wanted > high)) return null;
+  const delta = Math.max(low, Math.min(high, wanted));
+  const moved = (l: Guide) => ({ ...l, value: l.value + delta, crossing: undefined });
+  return { ...state, lines: state.lines.map(l =>
+    l.id === line.id ? moved({ ...line, value: original.value }) : l.id === other.id ? moved(other) : l) };
 }

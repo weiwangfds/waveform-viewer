@@ -73,17 +73,28 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 
 ## Guides and measurements
 
-1. Right-click the plot to add an X (time) or Y (voltage) guide. Drag its line or label to move it. Right-click to rename it or enter a voltage such as `250 mV`. Bare numbers use the lane’s unit.
+1. Right-click the plot to add an X (time) or Y (voltage) guide. Drag its line or label to move it. Right-click to rename it or enter a time such as `2.5 ns` or a voltage such as `250 mV`. Bare numbers use µs for X or the lane’s unit for Y.
 2. Adding or dragging X is magnetic only: when a crossing (a Y guide meeting a waveform, interpolated between raw samples) or a sample sits within about 22 px of the pointer, the guide snaps to it; anywhere else it parks exactly where dropped, at any position. Hold Alt (Option on Mac) to consider samples only.
-3. Right-click a guide, choose **Add measurement**, then the plot itself completes it: a dashed rubber band with a live Δt/ΔV readout follows the pointer, nearby target guides highlight, and a click finishes the pair. Clicking empty space creates the second guide right there and measures to it, so two guides never have to exist beforehand. Right-click cancels; the guides panel offers the same pairing for pointer-free workflows.
+3. Double-click a guide outside a pinned frame. Click a second guide on the same axis or click empty space to create one. At intersections the matching axis takes priority. The preview shows the target and Δt or ΔV. Press Esc, right-click or click the starting guide to cancel. The context menu and guides panel still support pairing.
 4. The default order is right minus left or high minus low. Right-click an arrow to fix or reverse the operands for signed readings. Drag the arrow or its label to reposition it.
 5. Colors are assigned automatically: each measurement takes the next hue from a six-color palette, and its two guides plus its arrow all wear that color, so a pair reads as one unit; unmeasured guides keep the axis hues (cyan for time, orange for voltage). Both are editable: open a guide's editor (or a measurement's color dot) to pick any of the eight swatches, or **Auto** to return to the automatic assignment; manual picks keep their own light/dark variants.
 6. Right-click **Guides and measurements** to manage all lines. Zoom, pan and reset preserve data coordinates. Removing a guide removes only the measurements referencing it.
 7. Click a name in **Guides and measurements** to jump there: a time guide opens a readable window (10% of the capture) centered on it, a measurement zooms to frame both of its guides, and a voltage guide flashes in place.
 8. **Pin measurements** (`F`). After measuring, drag around both arrowheads or a free guide label and release. Pinned guides and readings stay inside the frame and are excluded from outside snapping and pairing. Measurements spanning the frame keep their original endpoints. Shared guides get independent copies inside the frame.
 9. Double-click inside a frame to edit guides and arrows or drag its corners. Press `Esc` or click outside to finish. Right-click to rename, hide the border or measurements, unpin, or delete the group. In **Guides and measurements**, click a group name to jump to it or show a hidden group.
+10. In **Auto measurements**, choose the current view, the entire trace, or a Δt pair. You can also right-click a Δt arrow and select **Measure within this interval**. Pinned pairs include their frame name. The interval includes both endpoints and follows the guides through zoom and pan.
+11. The reciprocal `1/|Δt|` represents signal frequency when the guides span one period. Automatic frequency and duty measurements use complete cycles within the selected interval. Missing readings appear as `—`.
+12. Use `Cmd/Ctrl + Z` and `Cmd/Ctrl + Shift + Z` to undo or redo up to 40 guide changes per session. Esc cancels a drag. Annotation mode has separate history.
+
+Link a time pair with ⇆ to move both endpoints at a fixed separation. Shared endpoints are copied. The auto measurement panel shows per-channel endpoint voltages, configurable thresholds, hysteresis, a full-resolution mode, and clickable timing extrema. Reports follow the selected interval by default. The report panel also saves local sessions and exports an annotated plot PNG separately from the metrics table. Event searches scan raw samples and show 500 hits per page.
 
 ![Time and voltage measurements spanning other guides](docs/sop/guides.jpg)
+
+## Waveform annotations
+
+Press `A` or click the pencil. Click to place text or a voltage bookmark. Drag to draw an arrow, line, rectangle, ellipse or freehand stroke. Double-click an outline to add a caption or change color, text size and line width. Close the toolbar to leave annotations visible while working with guides.
+
+A bookmark records the interpolated voltage at the chosen time. Drag the point to sample again or drag the caption to move only the text. Annotations are stored locally by file path. Use the list to jump, hide, lock or delete them.
 
 ## How it works
 

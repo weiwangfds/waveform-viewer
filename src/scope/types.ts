@@ -32,6 +32,7 @@ export interface BoxRect {
 }
 
 export interface TriggerMarker {
+  statistic?: boolean;
   time: number;
   channels: number[];
 }

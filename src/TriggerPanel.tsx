@@ -1,4 +1,6 @@
+import { GateSwitch, type GateBinding } from "./MeasurementControls";
 import { computed, effect, Scroll, signal, Text, token, View, type Accessor } from "nsh";
+import { Chip, chipRow, small } from "./MeasurementControls";
 import { Input } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
@@ -135,6 +137,7 @@ const removeCondition = (id: number) => {
 export interface TriggerPanelProps {
   open: Accessor<boolean>;
   mode?: "overlay" | "window";
+  gate: GateBinding;
   range: Accessor<[number, number]>;
   visibleChannels: Accessor<boolean[]>;
   theme: Accessor<ChartTheme>;
@@ -143,7 +146,10 @@ export interface TriggerPanelProps {
   onOpenChange?: (open: boolean) => void;
 }
 
+const pageSize = 500;
 interface TriggerRequest {
+  page: number;
+  query: string;
   conditions: number[];
   logic: number;
   range: [number, number];
@@ -153,11 +159,13 @@ interface TriggerRequest {
 interface TriggerView {
   loading: boolean;
   job: TriggerRequest;
-  truncated: boolean;
+  total: number;
+  error?: boolean;
   events: { index: number; time: number }[];
 }
 
 function TriggerBody(props: {
+  navigate: (page: number) => void;
   invalid: Accessor<boolean>;
   view: Accessor<TriggerView | null>;
   visibleChannels: Accessor<boolean[]>;
@@ -562,6 +570,12 @@ function TriggerBody(props: {
             </Text>
           );
         }
+        if (v.error) return (
+          <View style={chipRow}>
+            <Text style={small}>{t("scope.triggerFailed")}</Text>
+            <Chip id="trigger-retry" title={t("scope.retry")} run={() => props.navigate(v.job.page)} />
+          </View>
+        );
         if (v.events.length === 0) {
           return (
             <Text testID="trigger-empty" class="text-muted-foreground" style={{ fontSize: 11 }}>
@@ -572,6 +586,17 @@ function TriggerBody(props: {
         return (
           <Scroll style={{ flex: 1 }}>
             <View style={{ flexDirection: "column", gap: 2 }}>
+              <If when={v.total > pageSize}>
+                <View style={chipRow}>
+                  <If when={v.job.page > 0}>
+                    <Chip id="trigger-prev" title={t("scope.prevPage")} run={() => props.navigate(v.job.page - 1)} />
+                  </If>
+                  <Text style={small}>{(v.job.page + 1) + " / " + Math.ceil(v.total / pageSize)}</Text>
+                  <If when={(v.job.page + 1) * pageSize < v.total}>
+                    <Chip id="trigger-next" title={t("scope.nextPage")} run={() => props.navigate(v.job.page + 1)} />
+                  </If>
+                </View>
+              </If>
               <Each of={v.events} key={(event) => event.index}>
                 {(item) => {
                   const event = item();
@@ -651,10 +676,11 @@ export function TriggerPanel(props: TriggerPanelProps) {
       return false;
     });
   });
+  const paging = signal({ query: "", page: 0, revision: 0 });
   const request = computed<TriggerRequest | null>(() => {
     if (props.mode !== "window" && !props.open()) return null;
     if (invalid()) return null;
-    const [x0, x1] = props.range();
+    const [x0, x1] = props.gate.follow() ? props.gate.range() ?? [0, 0] : props.range();
     if (!(x1 > x0)) return null;
     const values = drafts();
     const flat: number[] = [];
@@ -681,11 +707,14 @@ export function TriggerPanel(props: TriggerPanelProps) {
     }
     const logic = triggerLogic();
     const revision = mathRevision();
+    const query = `${x0}|${x1}|${logic}|${flat.join(",")}|${revision}`;
+    const page = paging().query === query ? paging().page : 0;
     return {
+      page, query,
       conditions: flat,
       logic,
       range: [x0, x1],
-      key: `${x0}|${x1}|${logic}|${flat.join(",")}|${revision}`,
+      key: `${query}|${page}|${paging().revision}`,
     };
   });
 
@@ -704,6 +733,7 @@ export function TriggerPanel(props: TriggerPanelProps) {
           job.logic,
           job.range[0],
           job.range[1],
+          job.page,
         );
         if (!pending) data.set({ key: job.key, values });
       }
@@ -733,16 +763,17 @@ export function TriggerPanel(props: TriggerPanelProps) {
     const job = request();
     if (!job) return null;
     const current = data();
-    if (!current || current.key !== job.key || current.values.length < 1) {
-      return { loading: true, job, truncated: false, events: [] };
+    if (!current || current.key !== job.key) {
+      return { loading: true, job, total: 0, events: [] };
     }
     const values = current.values;
-    const truncated = values[0] === 1;
+    if (!values.length || !Number.isFinite(values[0])) return { loading: false, job, total: 0, error: true, events: [] };
+    const total = values[0];
     const events: { index: number; time: number }[] = [];
     for (let i = 1; i < values.length; i++) {
-      events.push({ index: i - 1, time: values[i] });
+      events.push({ index: job.page * pageSize + i - 1, time: values[i] });
     }
-    return { loading: false, job, truncated, events };
+    return { loading: false, job, total, events };
   });
 
   const summary = computed(() => {
@@ -750,7 +781,7 @@ export function TriggerPanel(props: TriggerPanelProps) {
     const v = view();
     if (!v) return "";
     if (v.loading) return t("scope.calculating");
-    return t("scope.triggerCount", { count: `${v.events.length}${v.truncated ? "+" : ""}` });
+    return v.error ? "—" : t("scope.triggerCount", { count: String(v.total) });
   });
 
   const openInWindow = () => {
@@ -761,6 +792,7 @@ export function TriggerPanel(props: TriggerPanelProps) {
             open={props.open}
             mode="window"
             range={props.range}
+            gate={props.gate}
             visibleChannels={props.visibleChannels}
             theme={props.theme}
             container={props.container}
@@ -799,13 +831,19 @@ export function TriggerPanel(props: TriggerPanelProps) {
       )}
       onPopout={props.mode === "window" ? undefined : openInWindow}
       content={() => (
-        <TriggerBody
-          invalid={invalid}
-          view={view}
-          visibleChannels={props.visibleChannels}
-          theme={props.theme}
-          onJump={props.onJump}
-        />
+        <View style={{ flex: 1, gap: 4 }}>
+          <GateSwitch binding={props.gate} id="trigger-follow" />
+          <If when={!props.gate.follow() || !!request() || invalid()}>
+            <TriggerBody
+              navigate={page => paging.set({ query: request()?.query ?? "", page, revision: paging().revision + 1 })}
+              invalid={invalid}
+              view={view}
+              visibleChannels={props.visibleChannels}
+              theme={props.theme}
+              onJump={props.onJump}
+            />
+          </If>
+        </View>
       )}
     />
   );

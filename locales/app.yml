@@ -561,6 +561,21 @@ guide.edit:
 guide.name:
   en: "Guide name"
   zh-CN: "辅助线名称"
+guide.time:
+  en: "Time (0–%{span} µs) · accepts e.g. 250 ns"
+  zh-CN: "时间（0–%{span} µs）· 可带单位，如 250 ns"
+guide.invalidTime:
+  en: "Enter a time within this trace in ps, ns, µs, ms or s."
+  zh-CN: "请输入波形范围内的时间，支持 ps、ns、µs、ms、s。"
+guide.deleteLinked:
+  en: "Delete %{name} and linked measurements (%{count})"
+  zh-CN: "删除 %{name} 及关联的 %{count} 条量测"
+guide.undo:
+  en: "Undo guide change"
+  zh-CN: "撤销量测操作"
+guide.redo:
+  en: "Redo guide change"
+  zh-CN: "重做量测操作"
 guide.voltage:
   en: "%{channel} voltage (%{unit}) · or include a unit"
   zh-CN: "%{channel} 电压（%{unit}）· 可直接输入带单位的数值"
@@ -622,8 +637,8 @@ guide.groupDv:
   en: "ΔV · voltage measurements"
   zh-CN: "ΔV · 电压量测"
 guide.hint:
-  en: "Right-click to add guides. Drag X anywhere; it snaps only when a crossing or sample is within reach (Alt considers samples only). Click a name to jump and zoom. A measurement's guides and arrow share its color."
-  zh-CN: "右键添加辅助线。X 线可拖到任意位置，靠近交点或采样点时才吸附（按住 Alt 只吸附采样点）。点击名称可跳转并缩放。同一条量测的线与箭头同色。"
+  en: "Right-click to add guides. Double-click a free guide to pair on the plot. Drag X anywhere, it snaps only when a crossing or sample is within reach (Alt considers samples only). Click a name to jump and zoom. A measurement's guides and arrow share its color."
+  zh-CN: "右键添加辅助线，双击未固定的辅助线可直接配对。X 线可拖到任意位置，靠近交点或采样点时才吸附（按住 Alt 只吸附采样点）。点击名称可跳转并缩放。同一条量测的线与箭头同色。"
 guide.jump:
   en: "Jump to %{name} and zoom"
   zh-CN: "跳转到 %{name} 并缩放"
@@ -663,6 +678,30 @@ scope.range.resetAll:
 scope.autoMeasure:
   en: "Auto measurements"
   zh-CN: "自动测量"
+scope.gateView:
+  en: "Current view"
+  zh-CN: "当前视图"
+scope.gateAll:
+  en: "Entire trace"
+  zh-CN: "整段波形"
+scope.gateHere:
+  en: "Measure within this interval"
+  zh-CN: "自动量测此区间"
+scope.gateMissing:
+  en: "Interval hidden or deleted. Select a range."
+  zh-CN: "原区间已隐藏或删除，请重新选择范围。"
+scope.gateEmpty:
+  en: "No samples in this interval."
+  zh-CN: "所选区间没有采样点。"
+scope.gateZero:
+  en: "The time guides coincide. Separate them to measure."
+  zh-CN: "两条时间线重合，请拉开间距后再量测。"
+scope.gateChannels:
+  en: "Show a channel to measure."
+  zh-CN: "请先显示要量测的通道。"
+scope.gateError:
+  en: "Could not read measurements."
+  zh-CN: "无法读取量测数据。"
 scope.calculating:
   en: "Calculating statistics for the current view…"
   zh-CN: "正在计算当前视图统计…"
@@ -691,8 +730,8 @@ scope.triggerCount:
   en: "%{count} triggers"
   zh-CN: "%{count} 个触发点"
 scope.triggerNoMatch:
-  en: "No matching trigger points in this capture"
-  zh-CN: "当前波形没有匹配触发点"
+  en: "No matching trigger points in this range"
+  zh-CN: "当前范围没有匹配触发点"
 scope.triggerMarker:
   en: "Trigger marker %{time}"
   zh-CN: "触发点标记 %{time}"
@@ -972,6 +1011,9 @@ sop.sec.library.title:
 sop.sec.library.p1:
   en: "The library is the home screen: manage storage, upload new captures and organize existing files."
   zh-CN: "文件库是主界面：管理存储位置、上传新波形、整理已有文件。"
+sop.lib.p2:
+  en: "Typical flow: ① confirm or change the storage directory; ② press Upload and pick one or more files — each converts in the background with live progress and speed; ③ press Open to view, or rename / edit tags & remark / delete inline; ④ press Batch export for a JSON + CSV metrics report covering the whole library."
+  zh-CN: "典型流程：① 确认/修改存储位置；② 点「上传波形」选择一个或多个文件，后台逐个转换并实时显示进度与速度；③ 点「打开」查看，或行内重命名、编辑标签/备注、删除；④ 点「批量导出」生成覆盖整个库的 JSON + CSV 指标报告。"
 sop.lib.m1:
   en: "Storage location — shows the current directory; \"Change\" moves where source files and caches are kept."
   zh-CN: "存储位置 — 显示当前目录，「修改位置」可更换；原始文件与缓存都存这里。"
@@ -990,15 +1032,18 @@ sop.lib.m5:
 sop.lib.m6:
   en: "Refresh — rescans the storage directory."
   zh-CN: "刷新 — 重新扫描存储目录。"
+sop.lib.m7:
+  en: "GitHub banner — opens the project page; \"Star\" supports the project, \"Later\" dismisses the banner."
+  zh-CN: "GitHub 横幅 — 直达项目主页；「去 GitHub 点 Star」支持项目，「稍后」收起横幅。"
 sop.sec.viewer.title:
   en: "3 · Viewing waveforms"
   zh-CN: "3 · 查看波形"
 sop.viewer.m1:
-  en: "Back to the library."
-  zh-CN: "返回文件库。"
+  en: "Back to the library. The page title also shows the open file's name."
+  zh-CN: "返回文件库。页标题旁显示当前打开的文件名。"
 sop.viewer.m2:
-  en: "Toolbar — toggles for automatic measurements, FFT spectrum, histogram, trigger search, math channels, compare & report, smoothing and reset view."
-  zh-CN: "工具栏 — 自动测量、FFT 频谱、幅度直方图、事件触发、数学通道、对比报告、平滑显示与重置视图的开关都在这里。"
+  en: "Toolbar — every panel and display toggle lives here; hover an icon to see its name."
+  zh-CN: "工具栏 — 所有功能面板与显示开关都在这里，悬停图标可看名称。"
 sop.viewer.m3:
   en: "Channel bar — press a chip to show/hide that channel; labels can be renamed via the library or right-click menu."
   zh-CN: "通道条 — 点击色块显隐对应通道；通道可在右键菜单里重命名、合并。"
@@ -1008,6 +1053,12 @@ sop.viewer.m4:
 sop.viewer.m5:
   en: "Time axis — wheel zooms centred on the pointer (down to nanosecond detail), drag pans; the toolbar's box-zoom button magnifies a drawn rectangle."
   zh-CN: "时间轴 — 滚轮以指针为中心缩放（最深到纳秒级细节）、拖动平移；工具栏的框选按钮可框住一段放大。"
+sop.viewer.m6:
+  en: "Merge channels — the button at the end of the channel bar: pick the channels to stack, apply, and they share one lane for direct comparison; press again to exit."
+  zh-CN: "合并通道 — 通道条末端的按钮：点选要叠加的通道并应用，所选通道合并到同一轨直接对比；再点一次退出。"
+sop.viewer.p1:
+  en: "Toolbar order: separate / merge display, auto range, smoothing, box zoom, annotate (A), auto measurements, FFT spectrum, compare & report, trigger search, amplitude histogram, math channel, reset view — language and theme toggles sit on the right."
+  zh-CN: "工具栏从左到右：分开/合并显示、自动量程、平滑、框选放大、波形标注（A）、自动测量、FFT 频谱、对比与报告、事件触发、幅度直方图、数学通道、重置视图，最右侧是语言与主题切换。"
 sop.sec.measure.title:
   en: "4 · Automatic measurements"
   zh-CN: "4 · 自动测量"
@@ -1020,6 +1071,9 @@ sop.measure.m2:
 sop.measure.m3:
   en: "Metrics — Vpp, Vmax/Vmin, frequency, RMS/AC RMS, duty, period, rise/fall, pulse widths, Top/Base/Vamp, overshoot and edge counts."
   zh-CN: "指标 — Vpp、Vmax/Vmin、频率、RMS/AC RMS、占空比、周期、上升/下降、脉宽、Top/Base/Vamp、过冲、边沿数等。"
+sop.measure.m4:
+  en: "Per channel — one color-coded block per visible channel; long lists scroll inside the panel."
+  zh-CN: "逐通道分组 — 每个可见通道一段、按通道色标注；内容多时面板内滚动。"
 sop.sec.measure.p1:
   en: "For a custom Δt or ΔV, right-click the plot and add two guides on the same axis."
   zh-CN: "要自定义 Δt 或 ΔV 区间，可在绘图区右键添加两条同轴辅助线。"
@@ -1044,6 +1098,12 @@ sop.spectrum.m5:
 sop.spectrum.m6:
   en: "Spectrum plot — hover to read amplitude at a frequency."
   zh-CN: "频谱曲线 — 悬停可读取频点幅值。"
+sop.spectrum.m7:
+  en: "Peak candidates — the strongest peaks are auto-listed with frequency and amplitude, handy for spotting spurs and harmonics."
+  zh-CN: "谱峰候选 — 自动列出最强的几个谱峰频率与幅值，便于快速定位杂散与谐波。"
+sop.spectrum.p1:
+  en: "Steps: ① pick the channel; ② choose window and scale (PSD for power density); ③ read the dominant peak and THD in the header, or enter band limits for in-band RMS; ④ hover the curve to read any frequency."
+  zh-CN: "操作：① 选通道；② 选窗函数与刻度（PSD 看功率谱密度）；③ 读顶部主峰频率、幅值与 THD，或输入上下限算带内有效值；④ 悬停曲线读取任意频点幅值。"
 sop.sec.trigger.title:
   en: "6 · Trigger event search"
   zh-CN: "6 · 事件触发搜索"
@@ -1059,6 +1119,12 @@ sop.trigger.m3:
 sop.trigger.m4:
   en: "Event list — thousands of hits are listed with timestamps; press one to jump the view to that moment."
   zh-CN: "事件列表 — 命中数以千计也会全部列出，点击任一事件跳转到该时刻。"
+sop.trigger.m5:
+  en: "Hit counter & pages — the total match count sits in the header; use previous/next page below the list when hits exceed one page."
+  zh-CN: "命中计数与翻页 — 右上角显示命中总数；命中超过一页时，用列表下方的上一页/下一页翻看。"
+sop.trigger.p1:
+  en: "Steps: ① choose ALL (AND) or ANY (OR) logic; ② add a condition, pick its channel and type, then set the comparator and threshold; ③ browse the hit list and press an event to jump the view there. Remove a condition with its × button."
+  zh-CN: "操作：① 选逻辑「全部（AND）/任一（OR）」；② 「+ 添加条件」后选通道与类型，再设比较符与阈值；③ 在命中列表里翻页，点任一事件跳转到该时刻。条件右侧 × 可删除。"
 sop.sec.histogram.title:
   en: "7 · Amplitude histogram"
   zh-CN: "7 · 幅度直方图"
@@ -1071,6 +1137,12 @@ sop.histogram.m2:
 sop.histogram.m3:
   en: "Distribution — see which voltage levels the signal occupies (e.g. a square wave's high/low clusters)."
   zh-CN: "幅度分布 — 直观看出信号占据的电平（如方波的高低电平聚集）。"
+sop.histogram.m4:
+  en: "Range readout — the voltage interval the histogram covers (e.g. -0.626 – 0.637)."
+  zh-CN: "范围读数 — 直方图统计的电压区间（如 -0.626 – 0.637）。"
+sop.histogram.p1:
+  en: "Steps: ① pick the scope — \"Visible\" for the current window, \"Global\" for the whole file; ② pick the channel; ③ read the distribution to see which levels the signal occupies and how noise spreads."
+  zh-CN: "操作：① 选统计范围（当前视图/全局）；② 选通道；③ 从分布形状读出信号占用的电平与噪声分布。"
 sop.sec.math.title:
   en: "8 · Math channels & reference waveforms"
   zh-CN: "8 · 数学通道与参考波形"
@@ -1084,17 +1156,20 @@ sop.math.m3:
   en: "A/B sources — choose the operand channels."
   zh-CN: "A/B 来源 — 为运算选择通道。"
 sop.math.m4:
-  en: "Reference waveform — import a library file as REF (possibly another file); A−REF subtracts it for comparison."
-  zh-CN: "参考波形 — 从库内文件导入作为 REF（可跨文件），A−REF 可做波形减法对比。"
+  en: "Reference waveform — press Enable reference, then pick a library file and channel as REF (can be another file); A−REF subtracts it for comparison, Clear removes it."
+  zh-CN: "参考波形 — 「启用参考」后从库内选文件与通道作为 REF（可跨文件），A−REF 做波形减法对比，「清除」移除参考。"
 sop.math.m5:
   en: "Enable — the result joins the plot as a new channel (formula shown at the panel's top right)."
   zh-CN: "启用数学通道 — 结果作为新通道加入绘图（右上角显示公式）。"
+sop.math.p1:
+  en: "Steps: ① pick slot M or M2; ② choose the operation and A/B sources; ③ optionally enable a reference; ④ press Enable — the result joins the plot as a new channel, formula shown top right."
+  zh-CN: "操作：① 选槽位 M 或 M2；② 选运算与 A/B 来源；③ 需要对比时启用参考波形；④ 点「启用数学通道」，结果作为新通道加入绘图，公式显示在右上角。"
 sop.sec.report.title:
   en: "9 · Compare & report"
   zh-CN: "9 · 对比与报告"
 sop.report.m1:
-  en: "A/B channels — compare any two channels reactively, even from different files."
-  zh-CN: "A/B 通道 — 任意两个通道响应式对比，可跨文件。"
+  en: "A/B channels — compare any two channels reactively, even across files; set B to \"None\" to clear the comparison."
+  zh-CN: "A/B 通道 — 任意两个通道响应式对比，可跨文件；B 选「无」即关闭对比。"
 sop.report.m2:
   en: "Swap A/B."
   zh-CN: "交换 A/B。"
@@ -1104,6 +1179,9 @@ sop.report.m3:
 sop.report.m4:
   en: "Export — JSON, CSV and PNG report formats."
   zh-CN: "导出 — JSON / CSV / PNG 三种报告格式。"
+sop.report.p1:
+  en: "Steps: ① pick A and B; ② swap A/B if needed; ③ read the metric table's B−A column with percentage change; ④ export the report as JSON, CSV or PNG."
+  zh-CN: "操作：① 选 A 与 B 通道；② 需要时「交换 A/B」；③ 读指标表的 B−A 差值列（含百分比变化）；④ 用 JSON / CSV / PNG 导出报告。"
 sop.sec.guides.title:
   en: "10 · Guides and measurements"
   zh-CN: "10 · 辅助线与量测"
@@ -1111,17 +1189,65 @@ sop.guides.m1:
   en: "Right-click to add a time or voltage guide. Drag to move it. Right-click a guide to change its name or voltage."
   zh-CN: "右键添加时间或电压辅助线，拖动即可移动。右键辅助线可修改名称或电压。"
 sop.guides.m2:
-  en: "Right-click a guide and choose Add measurement. Select any other guide on the same axis. Drag the double arrow to reposition the reading."
-  zh-CN: "右键辅助线，选「添加量测线」，再选任意另一条同轴线。拖动双向箭头可移动读数。"
+  en: "Double-click a guide or choose Add measurement from its menu. Select another guide on the same axis. Drag the double arrow to reposition the reading."
+  zh-CN: "双击未固定的辅助线或右键选「添加量测线」，再点另一条同轴线。拖动双向箭头可移动读数。"
+sop.guides.m3:
+  en: "Voltage guides — horizontal Y lines are added the same way; the label shows the guide's voltage."
+  zh-CN: "电压辅助线 — 横向 Y 线用同样方式添加，标签显示所在电压。"
+sop.guides.m4:
+  en: "ΔV measurement — two voltage guides pair up the same way; by default high minus low, and the arrow is draggable."
+  zh-CN: "ΔV 量测 — 两条电压线同样可配对量测，默认高减低，双向箭头可拖动。"
 sop.sec.guides.p1:
   en: "X snaps to the nearest visible voltage crossing or, without a crossing, the nearest sample. Hold Alt to use samples only. Measurements default to right minus left or high minus low. Reverse the order to fix the operands. Guides and measurements follow zoom and are saved per file."
   zh-CN: "X 线吸附最近的可见电压交点，无交点时吸附最近采样点。按住 Alt 拖动只吸附采样点。默认右减左、高减低，选「反向」可按指定顺序相减。辅助线与量测随波形缩放，按文件保存。"
-sop.sec.guides.p2:
-  en: "After measuring, press F and drag around both arrowheads or a free guide label. Release to pin. Double-click to edit and drag a corner to resize. Press Esc to finish. Right-click to unpin. Restore hidden groups from Guides and measurements."
-  zh-CN: "量测完成后按 F，框住双向箭头的两端或独立辅助线的标签，松开固定。双击框内可编辑，拖动四角调整范围，按 Esc 完成。右键可解除固定，隐藏的量测可在「辅助线与量测」中恢复。"
+sop.sec.frames.title:
+  en: "11 · Frame-pinned measurements (F)"
+  zh-CN: "11 · 框选固定量测（F）"
+sop.sec.frames.p1:
+  en: "Steps: ① press F or the toolbar pin button; ② drag a rectangle around BOTH arrowheads of a measurement, or around a free guide's label, and release to pin them as a measurement region; ③ the region's guides and measurements become an independent group — edits stay clamped inside the frame and do not affect the guides outside, and Unpin returns them to the global view; ④ right-click the region to edit, rename, hide the border or the measurements, unpin, or delete the whole group; double-click the frame to edit and drag a corner to resize, Esc to finish. Hidden regions are restored from \"Guides and measurements\"."
+  zh-CN: "操作：① 按 F 或点工具栏图钉按钮进入框选模式；② 拖一个矩形同时罩住量测双向箭头的两端（或独立辅助线的标签），松开即固定为一个「量测区」；③ 区内辅助线与量测成为独立一组——编辑被限制在框内、不影响框外辅助线，「解除固定」可放回全局；④ 右键量测区可编辑、重命名、隐藏边框/量测、解除固定或删除整组；双击框进入编辑、拖四角调整范围，Esc 完成。隐藏的量测区可在「辅助线与量测」中恢复。"
+sop.frames.m1:
+  en: "Pin measurements (F) — the toolbar pin button or the F key toggles the selection mode; press again or Esc to exit."
+  zh-CN: "框选固定（F）— 工具栏图钉按钮或按 F 进入框选模式；再按一次或 Esc 退出。"
+sop.frames.m2:
+  en: "Measurement region — the boxed guides and measurements turn into a tinted, independent group with its own border (the border can be hidden)."
+  zh-CN: "量测区 — 被框住的辅助线与量测成为带底色的一组独立副本，有自己的边框（边框可隐藏）。"
+sop.frames.m3:
+  en: "Measurements inside — Δt readings follow the frame's own guides; double-click the frame to edit, drag a corner to resize, Esc to finish."
+  zh-CN: "框内量测 — Δt 读数走框内自己的辅助线；双击框进入编辑，拖四角调整范围，Esc 完成。"
+sop.frames.m4:
+  en: "Guides — same-named guides inside and outside the frame do not affect each other; right-click the region to rename, unpin or delete the whole group."
+  zh-CN: "辅助线 — 框内外的同名辅助线互不影响；右键量测区可重命名、解除固定或删除整组。"
+sop.sec.notes.title:
+  en: "12 · Waveform annotations (A)"
+  zh-CN: "12 · 波形标注（A）"
+sop.sec.notes.p1:
+  en: "Steps: ① press A or the toolbar Annotate button; ② pick a tool — click to place text or a voltage bookmark, drag to draw an arrow, line, rectangle, ellipse or a freehand stroke; ③ double-click a label or an outline to edit its text, color, size and line width; ④ the Annotations list locates, locks, hides or deletes items, ⌘/Ctrl+Z undoes; Esc or × finishes. Annotations are saved per file, like guides."
+  zh-CN: "操作：① 按 A 或点工具栏「波形标注」进入；② 选工具：文字/书签点击放置，箭头/直线/矩形/椭圆/画笔拖动绘制；③ 双击文字或轮廓可再编辑文字、颜色、字号与线宽；④ 「标注列表」可定位、锁定、隐藏、删除，⌘/Ctrl+Z 撤销；Esc 或 × 完成。标注与辅助线一样按文件自动保存。"
+sop.notes.m1:
+  en: "Annotate (A) — the toolbar button or the A key toggles annotation mode; × or Esc exits."
+  zh-CN: "波形标注（A）— 工具栏按钮或按 A 进入标注模式；× 或 Esc 退出。"
+sop.notes.m2:
+  en: "Tools — select, text, bookmark, arrow, line, rectangle, ellipse, pen. Text and bookmarks are placed with a click, the rest by dragging."
+  zh-CN: "工具 — 选择/文字/书签/箭头/直线/矩形/椭圆/画笔；文字与书签点击放置，其余拖动绘制。"
+sop.notes.m3:
+  en: "Colors, undo, list — an eight-color annotation palette; ⌘/Ctrl+Z undo and ⌘/Ctrl+Shift+Z redo; the Annotations list locates, locks, hides and deletes per item."
+  zh-CN: "颜色/撤销/列表 — 八色标注调色板；⌘/Ctrl+Z 撤销、⌘/Ctrl+Shift+Z 重做；「标注列表」逐条定位、锁定、隐藏、删除。"
+sop.notes.m4:
+  en: "Text — click to place and type right away; double-click to change text, color or size."
+  zh-CN: "文字 — 点击放置并直接输入；双击可改文字、颜色与字号。"
+sop.notes.m5:
+  en: "Bookmark — records the spot's time and voltage readout (e.g. CH0 · 5.87 µs · -491 mV); click it in the list to jump there."
+  zh-CN: "书签 — 记录点位的时间与电压读数（如 CH0 · 5.87 µs · -491 mV），列表里点击可跳转定位。"
+sop.notes.m6:
+  en: "Arrow / line — drag to draw a pointer; drag its ends or body to adjust."
+  zh-CN: "箭头/直线 — 拖动绘制指向图形；拖动端点或主体可调整。"
+sop.notes.m7:
+  en: "Rectangle / ellipse — frame an area of interest; double-click the outline to add a caption."
+  zh-CN: "矩形/椭圆 — 框出重点区域；双击轮廓可填写说明文字。"
 sop.sec.settings.title:
-  en: "11 · Settings & personalization"
-  zh-CN: "11 · 设置与个性化"
+  en: "13 · Settings & personalization"
+  zh-CN: "13 · 设置与个性化"
 sop.sec.settings.p1:
   en: "Language — the 中/EN toggle switches instantly and is remembered; theme — light, dark or follow the system."
   zh-CN: "语言 — 右上角「中/EN」随时切换并记住选择；主题 — 浅色/深色/跟随系统。"
@@ -1180,3 +1306,224 @@ frame.list:
 frame.clear:
   en: "Clear unpinned guides and measurements"
   zh-CN: "清除未固定的辅助线与量测"
+
+note.title:
+  en: "Annotate (A)"
+  zh-CN: "波形标注 (A)"
+note.select:
+  en: "Select"
+  zh-CN: "选择"
+note.text:
+  en: "Text"
+  zh-CN: "文字"
+note.bookmark:
+  en: "Bookmark"
+  zh-CN: "书签"
+note.arrow:
+  en: "Arrow"
+  zh-CN: "箭头"
+note.line:
+  en: "Line"
+  zh-CN: "直线"
+note.rect:
+  en: "Rectangle"
+  zh-CN: "矩形"
+note.ellipse:
+  en: "Ellipse"
+  zh-CN: "椭圆"
+note.pen:
+  en: "Pen"
+  zh-CN: "画笔"
+note.here:
+  en: "Add text here…"
+  zh-CN: "在此添加文字…"
+note.mark:
+  en: "Bookmark waveform here"
+  zh-CN: "在此添加波形书签"
+note.edit:
+  en: "Edit annotation"
+  zh-CN: "编辑标注"
+note.list:
+  en: "Annotations"
+  zh-CN: "标注列表"
+note.color:
+  en: "Color"
+  zh-CN: "颜色"
+note.size:
+  en: "Text size"
+  zh-CN: "字号"
+note.weight:
+  en: "Line width"
+  zh-CN: "线宽"
+note.content:
+  en: "Enter a note"
+  zh-CN: "输入标注文字"
+note.optional:
+  en: "Optional caption"
+  zh-CN: "可填写说明文字"
+note.undo:
+  en: "Undo"
+  zh-CN: "撤销"
+note.redo:
+  en: "Redo"
+  zh-CN: "重做"
+note.lock:
+  en: "Lock"
+  zh-CN: "锁定"
+note.unlock:
+  en: "Unlock"
+  zh-CN: "解锁"
+note.hide:
+  en: "Hide"
+  zh-CN: "隐藏"
+note.show:
+  en: "Show"
+  zh-CN: "显示"
+note.delete:
+  en: "Delete annotation"
+  zh-CN: "删除标注"
+note.tip:
+  en: "Click for text or a bookmark. Drag to draw. Double-click a label or outline to edit."
+  zh-CN: "点击放置文字或书签，拖动绘制图形。双击文字或轮廓可编辑。"
+note.draw:
+  en: "Drag to draw · Esc cancels"
+  zh-CN: "拖动绘制 · Esc 取消"
+note.click:
+  en: "Click a position on the plot · Esc cancels"
+  zh-CN: "点击波形区放置 · Esc 取消"
+note.loading:
+  en: "Loading…"
+  zh-CN: "读取中…"
+note.sampleError:
+  en: "No reading available at this position"
+  zh-CN: "无法读取该位置的波形值"
+note.loadError:
+  en: "Could not load annotations"
+  zh-CN: "标注读取失败"
+note.saveError:
+  en: "Could not save annotations"
+  zh-CN: "标注保存失败"
+note.exit:
+  en: "Finish annotating"
+  zh-CN: "完成标注"
+
+guide.quick:
+  en: "%{name} · Click a same-axis guide or blank space · Esc to cancel"
+  zh-CN: "%{name} · 点击同轴辅助线或空白处完成量测 · Esc 取消"
+guide.mismatch:
+  en: "Choose a guide on the same axis or click empty space"
+  zh-CN: "请选同轴辅助线或点击空白处"
+guide.new:
+  en: "New guide"
+  zh-CN: "新建辅助线"
+guide.link:
+  en: "Link time guides · drag either endpoint"
+  zh-CN: "保持间距联动 · 拖动任一端点"
+guide.linkCopy:
+  en: "Copy shared guides and link this pair"
+  zh-CN: "复制共用辅助线并保持间距联动"
+guide.unlink:
+  en: "Unlink time guides"
+  zh-CN: "解除间距联动"
+guide.linkBounds:
+  en: "The linked endpoint would be outside the trace."
+  zh-CN: "联动的另一端会超出波形范围。"
+measure.exact:
+  en: "All samples"
+  zh-CN: "全量计算"
+measure.quick:
+  en: "Preview"
+  zh-CN: "快速预览"
+measure.stats:
+  en: "Statistics"
+  zh-CN: "逐次统计"
+measure.levels:
+  en: "Levels"
+  zh-CN: "阈值"
+measure.absolute:
+  en: "Volts"
+  zh-CN: "绝对电压"
+measure.low:
+  en: "Low"
+  zh-CN: "低电平"
+measure.mid:
+  en: "Mid"
+  zh-CN: "中电平"
+measure.high:
+  en: "High"
+  zh-CN: "高电平"
+measure.hysteresis:
+  en: "Hysteresis"
+  zh-CN: "迟滞"
+measure.levelHint:
+  en: "Shared by measurements and reports. An edge must move past the mid level by the hysteresis amount to arm the opposite edge."
+  zh-CN: "自动测量和报告共用此设置。信号越过中电平并达到迟滞幅度后，才检测反向边沿。"
+measure.invalid:
+  en: "Use low < mid < high. Hysteresis must fit on both sides of mid."
+  zh-CN: "低、中、高电平需依次增大。迟滞为非负值，且不能超过中电平到两侧的间距。"
+measure.noTiming:
+  en: "No complete timing measurements in this range."
+  zh-CN: "此区间没有完整的时间量测。"
+measure.points:
+  en: "%{used} / %{total} samples"
+  zh-CN: "已计算 %{used} / %{total} 点"
+measure.follow:
+  en: "Follow auto range"
+  zh-CN: "跟随自动量测"
+measure.estimate:
+  en: "Sampled estimate. Short events may be missed."
+  zh-CN: "抽样结果，可能漏掉短时异常。"
+measure.delay:
+  en: "First edge B − A"
+  zh-CN: "首个边沿 B − A"
+scope.triggerFailed:
+  en: "Search failed. No result is available."
+  zh-CN: "搜索失败，未取得结果。"
+scope.retry:
+  en: "Retry"
+  zh-CN: "重试"
+scope.prevPage:
+  en: "Previous"
+  zh-CN: "上一页"
+scope.nextPage:
+  en: "Next"
+  zh-CN: "下一页"
+measure.overview:
+  en: "Full timeline · click or drag to navigate"
+  zh-CN: "全局时间轴 · 点击或拖动定位"
+measure.shortRange:
+  en: "Too few valid samples for this analysis."
+  zh-CN: "有效采样点不足，无法分析。"
+report.exportWave:
+  en: "Plot PNG"
+  zh-CN: "波形图 PNG"
+report.busyPlot:
+  en: "Wait for the waveform to stabilize and try again."
+  zh-CN: "请等波形显示稳定后重试。"
+session.save:
+  en: "Save session"
+  zh-CN: "保存分析现场"
+session.restore:
+  en: "Restore session"
+  zh-CN: "恢复分析现场"
+session.revert:
+  en: "Undo restore"
+  zh-CN: "撤销恢复"
+session.saved:
+  en: "Session saved locally for this waveform."
+  zh-CN: "已在本机保存此波形的分析现场。"
+session.restored:
+  en: "Session restored."
+  zh-CN: "已恢复分析现场。"
+session.missing:
+  en: "No matching session or reference waveform."
+  zh-CN: "未找到匹配的分析现场或参考波形。"
+session.busy:
+  en: "Finish editing before saving or restoring."
+  zh-CN: "请等待加载完成并结束编辑后重试。"
+session.failed:
+  en: "Could not read or save the session."
+  zh-CN: "无法读取或保存分析现场。"
+measure.marker:
+  en: "Measurement at %{time}"
+  zh-CN: "量测位置 %{time}"

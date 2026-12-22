@@ -279,9 +279,11 @@ export const store = {
       density?: number;
       smooth?: boolean;
     },
+    requireCurrent = false,
   ): string {
     dataRevision();
     if (!activeWave) return "";
+    if (requireCurrent) return activeWave.trace(channel, traceOptions(options), true);
     try {
       return activeWave.trace(channel, traceOptions(options));
     } catch {
@@ -290,14 +292,37 @@ export const store = {
   },
 };
 
-export async function computeChannelStats(channels: number[], x0: number, x1: number): Promise<number[][]> {
+export interface MeasurementSettings {
+  exact: boolean;
+  absolute: boolean;
+  levels: [number, number, number];
+  hysteresis: number;
+}
+
+export const initialMeasurementSettings: MeasurementSettings = {
+  exact: false, absolute: false, levels: [10, 50, 90], hysteresis: 0,
+};
+
+export interface MeasurementResult {
+  rows: number[][];
+  total: number;
+  used: number;
+}
+
+// Matches measure::DETAIL_FIELDS. The first 20 fields retain the original metric order.
+const DETAIL_FIELDS = 59;
+export async function computeChannelStats(channels: number[], x0: number, x1: number, settings: MeasurementSettings): Promise<MeasurementResult> {
   const wave = activeWave;
-  if (!wave || !channels.length) return [];
+  const failed = { rows: [], total: 0, used: 0 };
+  if (!wave || !channels.length) return failed;
   try {
-    const flat = await wave.stats(channels, x0, x1);
-    return channels.map((_, index) => flat.slice(index * 20, index * 20 + 20));
+    const flat = await wave.stats(channels, x0, x1, [Number(settings.exact), Number(settings.absolute), ...settings.levels, settings.hysteresis]);
+    if (wave !== activeWave || flat.length !== 2 + channels.length * DETAIL_FIELDS) return failed;
+    const rows = channels.map((_, i) => flat.slice(2 + i*DETAIL_FIELDS, 2 + (i+1)*DETAIL_FIELDS)
+      .map(value => Number.isFinite(value) ? value : NaN));
+    return { rows, total: flat[0], used: flat[1] };
   } catch {
-    return channels.map(() => Array.from({ length: 20 }, () => NaN));
+    return failed;
   }
 }
 
@@ -330,11 +355,12 @@ export async function computeTriggerEvents(
   logic: number,
   x0: number,
   x1: number,
+  page: number,
 ): Promise<number[]> {
   const wave = activeWave;
   if (!wave || !conditions.length) return [];
   try {
-    return await wave.triggerSearch(conditions, logic, x0, x1);
+    return await wave.triggerSearch(conditions, logic, x0, x1, page);
   } catch {
     return [];
   }
@@ -482,6 +508,13 @@ export function timeAxis(x0: number, x1: number, width: number): TimeAxis {
 
 export function snapGuide(time: number, range: [number, number], targets: number[]): Promise<number[]> {
   return activeWave ? activeWave.snapGuide(time, range[0], range[1], targets) : Promise.resolve([]);
+}
+
+export async function bookmarkSample(channel: number, time: number): Promise<number> {
+  const wave = activeWave;
+  if (!wave) return NaN;
+  const value = wave.sampleAt ? await wave.sampleAt(channel, time) : wave.sample(channel, time);
+  return wave === activeWave ? value : NaN;
 }
 
 export function sampleChannel(channel: number, time: number): number {

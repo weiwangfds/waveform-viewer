@@ -13,10 +13,12 @@ export interface WaveEngine {
   valuesAt(time: number): number[];
   snapGuide(time: number, left: number, right: number, targets: number[]): Promise<number[]>;
   sample(channel: number, time: number): number;
-  trace(channel: number, options: number[]): string;
-  stats(channels: number[], x0: number, x1: number): Promise<number[]>;
+  /** A persisted bookmark must never use the previous hover readout. */
+  sampleAt?(channel: number, time: number): Promise<number>;
+  trace(channel: number, options: number[], requireCurrent?: boolean): string;
+  stats(channels: number[], x0: number, x1: number, options?: number[]): Promise<number[]>;
   spectrum(channel: number, x0: number, x1: number, window: number): Promise<number[]>;
-  triggerSearch(conditions: number[], logic: number, x0: number, x1: number): Promise<number[]>;
+  triggerSearch(conditions: number[], logic: number, x0: number, x1: number, page: number): Promise<number[]>;
   histogram(channel: number, x0: number, x1: number, bins: number): Promise<number[]>;
   prefetch(options: number[]): Promise<void>;
   setMathChannel(slot: number, enabled: number, op: number, a: number, b: number): void;

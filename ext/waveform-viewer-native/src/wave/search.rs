@@ -4,7 +4,7 @@ use super::WaveFile;
 use super::measure;
 
 const MAX_TRIGGERS: usize = 500;
-const MAX_SCAN_SAMPLES: usize = 2_000_000;
+
 const CONDITION_FIELDS: usize = 10;
 const LEGACY_CONDITION_FIELDS: usize = 6;
 
@@ -105,10 +105,20 @@ fn condition_matches(condition: &SimpleCondition, previous: Option<f32>, current
         return false;
     }
     match condition.mode {
-        0 => clause_matches(condition.op1, condition.value1, condition.tolerance1, current),
+        0 => clause_matches(
+            condition.op1,
+            condition.value1,
+            condition.tolerance1,
+            current,
+        ),
         1 => previous.is_some_and(|prior| {
             clause_matches(condition.op1, condition.value1, condition.tolerance1, prior)
-                && clause_matches(condition.op2, condition.value2, condition.tolerance2, current)
+                && clause_matches(
+                    condition.op2,
+                    condition.value2,
+                    condition.tolerance2,
+                    current,
+                )
         }),
         _ => false,
     }
@@ -243,535 +253,6 @@ fn parse_condition(record: &[f64]) -> Option<ParsedCondition> {
     }
 }
 
-fn scan_samples(
-    wave: &mut WaveFile,
-    channel: usize,
-    start: usize,
-    end: usize,
-    stride: usize,
-    mut visit: impl FnMut(Option<(f64, f32)>, f64, f32) -> bool,
-) -> Result<(), String> {
-    let chunk_rows = wave.header.chunk_rows as usize;
-    if chunk_rows == 0 {
-        return Err("波形文件头损坏".to_owned());
-    }
-    let mut previous: Option<(f64, f32)> = None;
-    let mut pos = start;
-    while pos < end {
-        let ci = pos / chunk_rows;
-        let chunk_start = ci * chunk_rows;
-        let Some(chunk) = wave.chunks.get(ci).copied() else {
-            break;
-        };
-        let stop = end.min(chunk_start + chunk.rows as usize);
-        if stop <= pos {
-            break;
-        }
-        let local_start = pos - chunk_start;
-        let local_end = stop - chunk_start;
-        let times = wave.time_values(ci, local_start, local_end)?;
-        let values = wave.channel_values(ci, channel, local_start, local_end)?;
-        let available = times.len().min(values.len());
-        let mut index = 0usize;
-        while index < available {
-            let time = times[index];
-            let value = values[index];
-            if !time.is_finite() || !value.is_finite() {
-                previous = None;
-            } else if !visit(previous, time, value) {
-                return Ok(());
-            } else {
-                previous = Some((time, value));
-            }
-            index += stride;
-        }
-        pos = stop;
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Crossing {
-    time: f64,
-    rising: bool,
-}
-
-fn collect_crossings(
-    wave: &mut WaveFile,
-    channel: usize,
-    threshold: f32,
-    start: usize,
-    end: usize,
-    stride: usize,
-) -> Result<Vec<Crossing>, String> {
-    let mut crossings = Vec::new();
-    scan_samples(wave, channel, start, end, stride, |previous, time, value| {
-        if let Some((previous_time, prior)) = previous {
-            if prior <= threshold && value > threshold {
-                crossings.push(Crossing {
-                    time: measure::crossing_time(previous_time, prior, time, value, threshold),
-                    rising: true,
-                });
-            } else if prior >= threshold && value < threshold {
-                crossings.push(Crossing {
-                    time: measure::crossing_time(previous_time, prior, time, value, threshold),
-                    rising: false,
-                });
-            }
-        }
-        true
-    })?;
-    Ok(crossings)
-}
-
-fn pulse_events(
-    crossings: &[Crossing],
-    low_polarity: bool,
-    comparator: u8,
-    width: f64,
-) -> Vec<f64> {
-    let mut events = Vec::new();
-    let mut high_start: Option<f64> = None;
-    let mut low_start: Option<f64> = None;
-    let tol = duration_tolerance(width);
-    for crossing in crossings {
-        if crossing.rising {
-            if let Some(start) = low_start.take() {
-                let duration = crossing.time - start;
-                if low_polarity && compare_value(comparator, duration, width, tol) {
-                    events.push(crossing.time);
-                    if events.len() >= MAX_TRIGGERS {
-                        break;
-                    }
-                }
-            }
-            high_start = Some(crossing.time);
-        } else {
-            if let Some(start) = high_start.take() {
-                let duration = crossing.time - start;
-                if !low_polarity && compare_value(comparator, duration, width, tol) {
-                    events.push(crossing.time);
-                    if events.len() >= MAX_TRIGGERS {
-                        break;
-                    }
-                }
-            }
-            low_start = Some(crossing.time);
-        }
-    }
-    events
-}
-
-fn runt_events(
-    wave: &mut WaveFile,
-    channel: usize,
-    low: f32,
-    high: f32,
-    negative: bool,
-    start: usize,
-    end: usize,
-    stride: usize,
-) -> Result<Vec<f64>, String> {
-    let mut events = Vec::new();
-    let mut armed = false;
-    scan_samples(wave, channel, start, end, stride, |previous, time, value| {
-        if !negative {
-            if armed {
-                if value >= high {
-                    armed = false;
-                } else if value <= low {
-                    let at = previous
-                        .map(|(prev_time, prev_value)| {
-                            measure::crossing_time(prev_time, prev_value, time, value, low)
-                        })
-                        .unwrap_or(time);
-                    events.push(at);
-                    armed = false;
-                    if events.len() >= MAX_TRIGGERS {
-                        return false;
-                    }
-                }
-            } else if value > low && value < high {
-                armed = true;
-            } else if value >= high {
-                armed = false;
-            }
-        } else if armed {
-            if value <= low {
-                armed = false;
-            } else if value >= high {
-                let at = previous
-                    .map(|(prev_time, prev_value)| {
-                        measure::crossing_time(prev_time, prev_value, time, value, high)
-                    })
-                    .unwrap_or(time);
-                events.push(at);
-                armed = false;
-                if events.len() >= MAX_TRIGGERS {
-                    return false;
-                }
-            }
-        } else if value < high && value > low {
-            armed = true;
-        } else if value <= low {
-            armed = false;
-        }
-        true
-    })?;
-    Ok(events)
-}
-
-fn dropout_events(
-    wave: &mut WaveFile,
-    channel: usize,
-    threshold: f32,
-    timeout: f64,
-    start: usize,
-    end: usize,
-    stride: usize,
-) -> Result<Vec<f64>, String> {
-    let crossings = collect_crossings(wave, channel, threshold, start, end, stride)?;
-    let start_time = wave.time_at(start)?;
-    let end_time = wave.time_at(end.saturating_sub(1))?;
-    if !start_time.is_finite() || !end_time.is_finite() {
-        return Ok(Vec::new());
-    }
-    let mut events = Vec::new();
-    let mut last = start_time;
-    for crossing in crossings {
-        if crossing.time - last > timeout {
-            let event_time = last + timeout;
-            if event_time <= end_time {
-                events.push(event_time);
-                if events.len() >= MAX_TRIGGERS {
-                    return Ok(events);
-                }
-            }
-        }
-        if crossing.time > last {
-            last = crossing.time;
-        }
-    }
-    if end_time - last > timeout {
-        let event_time = last + timeout;
-        if event_time <= end_time {
-            events.push(event_time);
-        }
-    }
-    Ok(events)
-}
-
-fn window_events(
-    wave: &mut WaveFile,
-    channel: usize,
-    low: f32,
-    high: f32,
-    outside: bool,
-    start: usize,
-    end: usize,
-    stride: usize,
-) -> Result<Vec<f64>, String> {
-    let mut events = Vec::new();
-    let mut active = false;
-    scan_samples(wave, channel, start, end, stride, |previous, time, value| {
-        let inside = value >= low && value <= high;
-        let matched = if outside { !inside } else { inside };
-        if matched && !active {
-            let mut at = time;
-            if let Some((prev_time, prev_value)) = previous {
-                let prev_inside = prev_value >= low && prev_value <= high;
-                let prev_matched = if outside { !prev_inside } else { prev_inside };
-                if !prev_matched {
-                    if inside {
-                        if prev_value < low {
-                            at = measure::crossing_time(prev_time, prev_value, time, value, low);
-                        } else if prev_value > high {
-                            at = measure::crossing_time(prev_time, prev_value, time, value, high);
-                        }
-                    } else if prev_inside {
-                        if value < low {
-                            at = measure::crossing_time(prev_time, prev_value, time, value, low);
-                        } else if value > high {
-                            at = measure::crossing_time(prev_time, prev_value, time, value, high);
-                        }
-                    }
-                }
-            }
-            events.push(at);
-            if events.len() >= MAX_TRIGGERS {
-                return false;
-            }
-        }
-        active = matched;
-        true
-    })?;
-    Ok(events)
-}
-
-fn slew_rate_events(
-    wave: &mut WaveFile,
-    channel: usize,
-    low: f32,
-    high: f32,
-    limit: f64,
-    comparator: u8,
-    falling: bool,
-    start: usize,
-    end: usize,
-    stride: usize,
-) -> Result<Vec<f64>, String> {
-    let mut points: Vec<(f64, u8)> = Vec::new();
-    // 0 low rising, 1 low falling, 2 high rising, 3 high falling.
-    for crossing in collect_crossings(wave, channel, low, start, end, stride)? {
-        points.push((crossing.time, if crossing.rising { 0 } else { 1 }));
-    }
-    for crossing in collect_crossings(wave, channel, high, start, end, stride)? {
-        points.push((crossing.time, if crossing.rising { 2 } else { 3 }));
-    }
-    points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut events = Vec::new();
-    let delta = f64::from(high) - f64::from(low);
-    let tol = duration_tolerance(limit);
-    let mut start_time: Option<f64> = None;
-    for (time, kind) in points {
-        if !falling {
-            match kind {
-                0 => start_time = Some(time),
-                1 => start_time = None,
-                2 => {
-                    if let Some(begin) = start_time.take() {
-                        let dt = time - begin;
-                        if dt > 0.0 {
-                            let rate = delta / dt;
-                            if compare_value(comparator, rate, limit, tol) {
-                                events.push(time);
-                                if events.len() >= MAX_TRIGGERS {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        } else {
-            match kind {
-                3 => start_time = Some(time),
-                2 => start_time = None,
-                1 => {
-                    if let Some(begin) = start_time.take() {
-                        let dt = time - begin;
-                        if dt > 0.0 {
-                            let rate = delta / dt;
-                            if compare_value(comparator, rate, limit, tol) {
-                                events.push(time);
-                                if events.len() >= MAX_TRIGGERS {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(events)
-}
-
-fn advanced_events(
-    wave: &mut WaveFile,
-    condition: &AdvancedCondition,
-    start: usize,
-    end: usize,
-    stride: usize,
-) -> Result<Vec<f64>, String> {
-    match condition.kind {
-        AdvancedKind::PulseWidth {
-            threshold,
-            width,
-            comparator,
-            low_polarity,
-        } => {
-            let crossings = collect_crossings(wave, condition.channel, threshold, start, end, stride)?;
-            Ok(pulse_events(&crossings, low_polarity, comparator, width))
-        }
-        AdvancedKind::Glitch {
-            threshold,
-            width,
-            low_polarity,
-        } => {
-            let crossings = collect_crossings(wave, condition.channel, threshold, start, end, stride)?;
-            Ok(pulse_events(&crossings, low_polarity, 1, width))
-        }
-        AdvancedKind::Runt {
-            low,
-            high,
-            negative,
-        } => runt_events(wave, condition.channel, low, high, negative, start, end, stride),
-        AdvancedKind::Dropout {
-            threshold,
-            timeout,
-        } => dropout_events(wave, condition.channel, threshold, timeout, start, end, stride),
-        AdvancedKind::Window {
-            low,
-            high,
-            outside,
-        } => window_events(wave, condition.channel, low, high, outside, start, end, stride),
-        AdvancedKind::SlewRate {
-            low,
-            high,
-            limit,
-            comparator,
-            falling,
-        } => slew_rate_events(
-            wave,
-            condition.channel,
-            low,
-            high,
-            limit,
-            comparator,
-            falling,
-            start,
-            end,
-            stride,
-        ),
-    }
-}
-
-fn simple_condition_events(
-    wave: &mut WaveFile,
-    condition: &SimpleCondition,
-    start: usize,
-    end: usize,
-    stride: usize,
-) -> Result<Vec<f64>, String> {
-    let mut events = Vec::new();
-    let mut active = false;
-    scan_samples(wave, condition.channel, start, end, stride, |previous, time, value| {
-        let matched = condition_matches(condition, previous.map(|(_, v)| v), value);
-        if matched && !active {
-            events.push(single_trigger_time(condition, previous, value, time));
-            if events.len() >= MAX_TRIGGERS {
-                return false;
-            }
-        }
-        active = matched;
-        true
-    })?;
-    Ok(events)
-}
-
-fn simple_scan_all(
-    wave: &mut WaveFile,
-    conditions: &[SimpleCondition],
-    logic: u8,
-    start: usize,
-    end: usize,
-    stride: usize,
-) -> Result<(Vec<f64>, bool), String> {
-    let mut events = Vec::new();
-    let chunk_rows = wave.header.chunk_rows as usize;
-    if chunk_rows == 0 {
-        return Err("波形文件头损坏".to_owned());
-    }
-    let mut truncated = stride > 1;
-    let mut previous_values: Vec<Option<f32>> = vec![None; conditions.len()];
-    let mut previous_combined = false;
-    let mut previous_time = 0.0f64;
-    let mut pos = start;
-    'outer: while pos < end {
-        let ci = pos / chunk_rows;
-        let chunk_start = ci * chunk_rows;
-        let Some(chunk) = wave.chunks.get(ci).copied() else {
-            break;
-        };
-        let stop = end.min(chunk_start + chunk.rows as usize);
-        if stop <= pos {
-            break;
-        }
-        let local_start = pos - chunk_start;
-        let local_end = stop - chunk_start;
-        let times = wave.time_values(ci, local_start, local_end)?;
-        let mut channels: Vec<Vec<f32>> = Vec::with_capacity(conditions.len());
-        let mut available = times.len();
-        for condition in conditions {
-            let values = wave.channel_values(ci, condition.channel, local_start, local_end)?;
-            available = available.min(values.len());
-            channels.push(values);
-        }
-        let mut index = 0usize;
-        while index < available {
-            let time = times[index];
-            if !time.is_finite() {
-                for slot in &mut previous_values {
-                    *slot = None;
-                }
-                previous_combined = false;
-                index += stride;
-                continue;
-            }
-            let mut all_match = true;
-            let mut any_match = false;
-            let mut first_prior: Option<(f64, f32)> = None;
-            let first_value = channels[0][index];
-            if previous_values[0].is_some() {
-                first_prior = Some((previous_time, previous_values[0].unwrap()));
-            }
-            for (condition_index, condition) in conditions.iter().enumerate() {
-                let current = channels[condition_index][index];
-                let matched = condition_matches(condition, previous_values[condition_index], current);
-                all_match &= matched;
-                any_match |= matched;
-                previous_values[condition_index] = if current.is_finite() {
-                    Some(current)
-                } else {
-                    None
-                };
-            }
-            let combined = if logic == 0 { all_match } else { any_match };
-            if combined && !previous_combined {
-                if events.len() >= MAX_TRIGGERS {
-                    truncated = true;
-                    break 'outer;
-                }
-                let event_time = if conditions.len() == 1 {
-                    single_trigger_time(&conditions[0], first_prior, first_value, time)
-                } else {
-                    time
-                };
-                events.push(event_time);
-            }
-            previous_combined = combined;
-            previous_time = time;
-            index += stride;
-        }
-        pos = stop;
-    }
-    Ok((events, truncated))
-}
-
-fn simple_true_at(wave: &mut WaveFile, condition: &SimpleCondition, time: f64, step: f64) -> bool {
-    let current = wave.sample(condition.channel as f64, time) as f32;
-    match condition.mode {
-        0 => clause_matches(condition.op1, condition.value1, condition.tolerance1, current),
-        1 => {
-            let before = wave.sample(
-                condition.channel as f64,
-                (time - step.max(1e-9) * 2.0).max(0.0),
-            ) as f32;
-            clause_matches(condition.op1, condition.value1, condition.tolerance1, before)
-                && clause_matches(condition.op2, condition.value2, condition.tolerance2, current)
-        }
-        _ => false,
-    }
-}
-
-fn dedupe_sorted(events: &mut Vec<f64>, tolerance: f64) {
-    events.sort_by(|a, b| a.total_cmp(b));
-    events.dedup_by(|a, b| (*a - *b).abs() <= tolerance);
-}
-
 /// Search `[start, end)` for samples matching a trigger expression.
 ///
 /// `conditions` is a flat list of records. The extended form has 10 values:
@@ -799,6 +280,25 @@ pub(super) fn trigger_search(
     logic: u8,
     start: usize,
     end: usize,
+) -> Result<Vec<f64>, String> {
+    let mut out = trigger_page(wave, conditions_raw, logic, start, end, 0)?;
+    out[0] = if out[0] > MAX_TRIGGERS as f64 {
+        1.0
+    } else {
+        0.0
+    };
+    Ok(out)
+}
+
+/// Return the full event count followed by just one page of times. Scan
+/// every original point, carrying detector state across disk blocks.
+pub(super) fn trigger_page(
+    wave: &mut WaveFile,
+    conditions_raw: &[f64],
+    logic: u8,
+    start: usize,
+    end: usize,
+    page: usize,
 ) -> Result<Vec<f64>, String> {
     let mut out = vec![0.0];
     if conditions_raw.is_empty() {
@@ -832,95 +332,239 @@ pub(super) fn trigger_search(
         return Ok(out);
     }
 
-    let total = end - start;
-    let stride = if total > MAX_SCAN_SAMPLES {
-        total.div_ceil(MAX_SCAN_SAMPLES)
-    } else {
-        1
-    };
+    let offset = page.saturating_mul(MAX_TRIGGERS);
+    let mut total = 0usize;
+    let mut detectors = vec![Detector::default(); parsed.len()];
     let has_advanced = parsed
         .iter()
-        .any(|condition| matches!(condition, ParsedCondition::Advanced(_)));
-
-    if !has_advanced {
-        let simple: Vec<SimpleCondition> = parsed
-            .iter()
-            .filter_map(|condition| match condition {
-                ParsedCondition::Simple(simple) => Some(*simple),
-                ParsedCondition::Advanced(_) => None,
-            })
-            .collect();
-        let (events, truncated) = simple_scan_all(wave, &simple, logic, start, end, stride)?;
-        out.extend(events);
-        out[0] = if truncated { 1.0 } else { 0.0 };
-        return Ok(out);
+        .any(|c| matches!(c, ParsedCondition::Advanced(_)));
+    let tolerance = (wave.header.step * 2.0).max(1e-6);
+    let mut last_event: Option<f64> = None;
+    let mut previous_combined = false;
+    let chunk_rows = wave.header.chunk_rows as usize;
+    if chunk_rows == 0 {
+        return Err("Invalid waveform block".into());
     }
-
-    let mut simple: Vec<SimpleCondition> = Vec::new();
-    let mut advanced: Vec<AdvancedCondition> = Vec::new();
-    for condition in parsed {
-        match condition {
-            ParsedCondition::Simple(item) => simple.push(item),
-            ParsedCondition::Advanced(item) => advanced.push(item),
-        }
-    }
-
-    let mut truncated = stride > 1;
-    let mut lists: Vec<Vec<f64>> = Vec::with_capacity(advanced.len());
-    for condition in &advanced {
-        let events = advanced_events(wave, condition, start, end, stride)?;
-        if events.len() >= MAX_TRIGGERS {
-            truncated = true;
-        }
-        lists.push(events);
-    }
-
-    let step = wave.header.step;
-    let tolerance_us = (step * stride as f64 * 2.0).max(1e-6);
-    let mut events: Vec<f64>;
-
-    if logic == 0 {
-        // AND: start from the shortest advanced event list, require every
-        // other advanced condition to coincide and simple conditions to hold.
-        let mut order: Vec<usize> = (0..lists.len()).collect();
-        order.sort_by_key(|&index| lists[index].len());
-        let primary = order[0];
-        events = lists[primary].clone();
-        for &other in order.iter().skip(1) {
-            events.retain(|time| {
-                lists[other]
-                    .iter()
-                    .any(|candidate| (*candidate - *time).abs() <= tolerance_us)
-            });
-        }
-        if !simple.is_empty() {
-            events.retain(|time| {
-                simple
-                    .iter()
-                    .all(|condition| simple_true_at(wave, condition, *time, step))
-            });
-        }
-    } else {
-        // OR: union of advanced events and matching simple condition events.
-        events = Vec::new();
-        for list in &lists {
-            events.extend_from_slice(list);
-        }
-        for condition in &simple {
-            let simple_events = simple_condition_events(wave, condition, start, end, stride)?;
-            if simple_events.len() >= MAX_TRIGGERS {
-                truncated = true;
+    let mut pos = start;
+    while pos < end {
+        let ci = pos / chunk_rows;
+        let first = pos % chunk_rows;
+        let n = (chunk_rows - first).min(end - pos);
+        let times = wave.time_values(ci, first, first + n)?;
+        let mut channels = Vec::with_capacity(parsed.len());
+        for condition in &parsed {
+            let channel = match condition {
+                ParsedCondition::Simple(c) => c.channel,
+                ParsedCondition::Advanced(c) => c.channel,
+            };
+            let values = wave.channel_values(ci, channel, first, first + n)?;
+            if values.len() != n || times.len() != n {
+                return Err("Incomplete trigger data".into());
             }
-            events.extend(simple_events);
+            channels.push(values);
         }
-        dedupe_sorted(&mut events, tolerance_us);
-    }
+        for (index, time) in times.into_iter().enumerate() {
+            let mut all = true;
+            let mut any = false;
+            let mut first_hit = f64::INFINITY;
+            let mut latest_advanced = f64::NEG_INFINITY;
+            let mut earliest_advanced = f64::INFINITY;
+            let mut advanced_hit = false;
+            for ((condition, detector), values) in parsed.iter().zip(&mut detectors).zip(&channels)
+            {
+                let value = values[index];
+                if !value.is_finite() || !time.is_finite() {
+                    *detector = Detector::default();
+                    all = false;
+                    continue;
+                }
+                let hit = match condition {
+                    ParsedCondition::Simple(c) => {
+                        let matched = condition_matches(c, detector.prev.map(|p| p.1), value);
+                        all &= matched;
+                        any |= matched;
+                        let event = matched && !detector.active;
+                        detector.active = matched;
+                        event.then(|| single_trigger_time(c, detector.prev, value, time))
+                    }
+                    ParsedCondition::Advanced(c) => {
+                        let event = detector.advance(c.kind, time, value);
+                        if let Some(at) = event {
+                            detector.last = Some(at);
+                            advanced_hit = true;
+                        }
+                        if let Some(at) = detector.last {
+                            latest_advanced = latest_advanced.max(at);
+                            earliest_advanced = earliest_advanced.min(at);
+                        } else {
+                            all = false;
+                        }
+                        event
+                    }
+                };
+                if let Some(at) = hit {
+                    first_hit = first_hit.min(at);
+                }
+                detector.prev = Some((time, value));
+            }
 
-    if events.len() > MAX_TRIGGERS {
-        events.truncate(MAX_TRIGGERS);
-        truncated = true;
+            let hit = if !has_advanced {
+                let combined = if logic == 0 { all } else { any };
+                let event = combined && !previous_combined;
+                previous_combined = combined;
+                event.then_some(if parsed.len() == 1 { first_hit } else { time })
+            } else if logic == 0 {
+                (advanced_hit && all && latest_advanced - earliest_advanced <= tolerance)
+                    .then_some(latest_advanced)
+            } else {
+                first_hit.is_finite().then_some(first_hit)
+            };
+            if let Some(at) = hit {
+                if has_advanced
+                    && logic != 0
+                    && parsed.len() > 1
+                    && last_event.is_some_and(|t| (at - t).abs() <= tolerance)
+                {
+                    continue;
+                }
+                if total >= offset && total - offset < MAX_TRIGGERS {
+                    out.push(at);
+                }
+                total += 1;
+                last_event = Some(at);
+            }
+        }
+        pos += n;
     }
-    out.extend(events);
-    out[0] = if truncated { 1.0 } else { 0.0 };
+    out[0] = total as f64;
     Ok(out)
+}
+
+#[derive(Default, Clone)]
+struct Detector {
+    prev: Option<(f64, f32)>,
+    active: bool,
+    begin: Option<f64>,
+    last: Option<f64>,
+}
+
+impl Detector {
+    fn advance(&mut self, kind: AdvancedKind, time: f64, value: f32) -> Option<f64> {
+        let (prev_time, prior) = self.prev.unwrap_or((time, value));
+        let rise = |v| prior <= v && value > v;
+        let fall = |v| prior >= v && value < v;
+        let at = |v| measure::crossing_time(prev_time, prior, time, value, v);
+        match kind {
+            AdvancedKind::Glitch {
+                threshold,
+                width,
+                low_polarity,
+            } => self.advance(
+                AdvancedKind::PulseWidth {
+                    threshold,
+                    width,
+                    comparator: 1,
+                    low_polarity,
+                },
+                time,
+                value,
+            ),
+            AdvancedKind::PulseWidth {
+                threshold,
+                width,
+                comparator,
+                low_polarity,
+            } => {
+                if rise(threshold) || fall(threshold) {
+                    let crossing = at(threshold);
+                    if rise(threshold) != low_polarity {
+                        self.begin = Some(crossing);
+                    } else if let Some(begin) = self.begin.take() {
+                        if compare_value(
+                            comparator,
+                            crossing - begin,
+                            width,
+                            duration_tolerance(width),
+                        ) {
+                            return Some(crossing);
+                        }
+                    }
+                }
+                None
+            }
+            AdvancedKind::Window { low, high, outside } => {
+                let matched = (value >= low && value <= high) != outside;
+                let event = matched && !self.active;
+                self.active = matched;
+                event.then(|| {
+                    if self.prev.is_none() {
+                        time
+                    } else if value < low || prior < low {
+                        at(low)
+                    } else {
+                        at(high)
+                    }
+                })
+            }
+            AdvancedKind::Runt {
+                low,
+                high,
+                negative,
+            } => {
+                let returned = if negative {
+                    value >= high
+                } else {
+                    value <= low
+                };
+                let event = self.active && returned;
+                self.active = value > low
+                    && value < high
+                    && (self.active
+                        || if negative {
+                            prior >= high
+                        } else {
+                            prior <= low
+                        });
+                event.then(|| at(if negative { high } else { low }))
+            }
+            AdvancedKind::Dropout { threshold, timeout } => {
+                let last = *self.begin.get_or_insert(time);
+                let crossed = rise(threshold) || fall(threshold);
+                let end = if crossed { at(threshold) } else { time };
+                let event = !self.active && end - last > timeout;
+                if crossed {
+                    self.begin = Some(end);
+                    self.active = false;
+                } else if event {
+                    self.active = true;
+                }
+                event.then_some(last + timeout)
+            }
+            AdvancedKind::SlewRate {
+                low,
+                high,
+                limit,
+                comparator,
+                falling,
+            } => {
+                let (start, stop) = if falling { (high, low) } else { (low, high) };
+                let crosses = |v| if falling { fall(v) } else { rise(v) };
+                if crosses(start) {
+                    self.begin = Some(at(start));
+                }
+                if if falling { rise(start) } else { fall(start) } {
+                    self.begin = None;
+                }
+                if crosses(stop) {
+                    let dt = at(stop) - self.begin.take()?;
+                    let rate = f64::from(high - low) / dt;
+                    if dt > 0.0 && compare_value(comparator, rate, limit, duration_tolerance(limit))
+                    {
+                        return Some(at(stop));
+                    }
+                }
+                None
+            }
+        }
+    }
 }

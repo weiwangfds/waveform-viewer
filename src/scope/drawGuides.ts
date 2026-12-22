@@ -82,8 +82,8 @@ export function drawGuides(cx: CanvasRenderingContext2D, ctx: GuideContext): Gui
     if (!frame.borderless || editing || hover) {
       cx.save();
       const accent = isDark(theme) ? "#60a5fa" : "#2563eb";
-      cx.strokeStyle = editing || hover ? accent : theme.cursor;
-      cx.globalAlpha = editing ? 1 : hover ? 0.8 : 0.35;
+      cx.strokeStyle = editing || hover ? accent : isDark(theme) ? "#9badc6" : "#687b96";
+      cx.globalAlpha = editing ? 1 : hover ? 0.8 : 0.46;
       cx.lineWidth = editing ? 1.6 : 1;
       cx.strokeRect(x0, y0, x1 - x0, y1 - y0);
       cx.globalAlpha = 1;
@@ -98,8 +98,11 @@ export function drawGuides(cx: CanvasRenderingContext2D, ctx: GuideContext): Gui
         cx.textAlign = "right";
         cx.textBaseline = "bottom";
         const tw = Math.min(w - 30, cx.measureText(frame.name).width);
-        cx.fillStyle = theme.surface;
-        cx.fillRect(rx - tw - 19, ry - 14, tw + 22, 17);
+        cx.strokeStyle = theme.surface;
+        cx.lineWidth = 2;
+        cx.strokeText(frame.name, rx - 14, ry, tw);
+        cx.strokeStyle = accent;
+        cx.lineWidth = 1;
         cx.fillStyle = accent;
         cx.fillText(frame.name, rx - 14, ry, tw);
         if (!editing) {
@@ -143,7 +146,15 @@ function drawLayer(cx: CanvasRenderingContext2D, ctx: GuideContext, state: Guide
   cx.textBaseline = "middle";
   cx.textAlign = "left";
   const h = Math.round(20 * textScale);
-  const highlighted = (id: number) => active === id || ctx.overlay.selection?.has(id);
+  // Preview exactly which readings will change before a guide is moved.
+  const related = new Set<number>();
+  if (active !== null && !pair) {
+    for (const d of state.dimensions) {
+      if (d.id === active) { related.add(d.a); related.add(d.b); }
+      if (d.a === active || d.b === active) related.add(d.id);
+    }
+  }
+  const highlighted = (id: number) => active === id || related.has(id) || ctx.overlay.selection?.has(id);
   const segment = (hit: PlotHit, x0: number, y0: number, x1: number, y1: number, ink: string) => {
     regions.push({ hit, x0, y0, x1, y1, label: false });
     const weight = (highlighted(hit.id) ? 2.4 : 1.2) * scale;
@@ -300,10 +311,14 @@ function drawLayer(cx: CanvasRenderingContext2D, ctx: GuideContext, state: Guide
       cx.strokeStyle = theme.surface;
       cx.stroke();
     }
-    cx.font = `${Math.round(theme.fontSize * textScale)}px ${theme.fontFamily}`;
-    const rx = Math.min(width - 8, pair.x + 12 * textScale);
+    cx.font = `600 ${Math.max(10, Math.round(theme.fontSize * textScale))}px ${theme.fontFamily}`;
+    const labelWidth = cx.measureText(pair.readout).width;
+    const rx = Math.max(4, pair.x + 14 + labelWidth > width ? pair.x - 12 - labelWidth : pair.x + 12);
     const ry = Math.max(h, pair.y - h / 2 - 4 * textScale);
     cx.fillStyle = ink;
+    cx.strokeStyle = theme.surface;
+    cx.lineWidth = 2;
+    cx.strokeText(pair.readout, rx, ry, Math.max(8, width - rx - 8));
     cx.fillText(pair.readout, rx, ry, Math.max(8, width - rx - 8));
     cx.restore();
   }

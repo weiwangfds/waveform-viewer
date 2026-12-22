@@ -24,6 +24,7 @@ export interface WaveLanesContext {
   currentRange: () => [number, number];
   interactive: () => boolean;
   smooth: () => boolean;
+  requireCurrent?: boolean;
 }
 
 export function drawWaveLanes(cx: CanvasRenderingContext2D, width: number, height: number, ctx: WaveLanesContext): void {
@@ -114,7 +115,7 @@ export function drawWaveLanes(cx: CanvasRenderingContext2D, width: number, heigh
                     height: traceHeight,
                     density: pixelRatio() * (interactive() ? 0.25 : 1),
                     smooth: smooth(),
-                  });
+                  }, ctx.requireCurrent);
                   if (!d) continue;
                   cx.strokeStyle = channelColor(channel, dark);
                   // Slightly thicker traces when channels overlay so merged waveforms stay distinct.
@@ -186,24 +187,18 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
               const span0 = x1 - x0;
               const font = `${t.fontSize}px ${t.fontFamily}`;
 
-              const chipAt = (text: string, desiredLeft: number, desiredTop: number, color: string) => {
+              const labelAt = (text: string, desiredLeft: number, desiredTop: number, color: string) => {
                 cx.font = font;
                 const w = cx.measureText(text).width + 12;
                 const h = 18;
                 const left = Math.max(3, Math.min(width - w - 3, desiredLeft));
                 const top = Math.max(3, Math.min(height - h - 3, desiredTop));
-                cx.beginPath();
-                cx.roundRect(left, top, w, h, 4);
-                cx.globalAlpha = 0.95;
-                cx.fillStyle = t.surface;
-                cx.fill();
-                cx.globalAlpha = 1;
-                cx.strokeStyle = t.grid;
-                cx.lineWidth = 1;
-                cx.stroke();
+                cx.strokeStyle = t.surface;
+                cx.lineWidth = 2;
                 cx.fillStyle = color;
                 cx.textAlign = "left";
                 cx.textBaseline = "middle";
+                cx.strokeText(text, left + 6, top + h / 2);
                 cx.fillText(text, left + 6, top + h / 2);
               };
 
@@ -231,7 +226,7 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
                 if (!ctx.pinHint() && span > 0 && width > 0) {
                   const t1 = x0 + (left / width) * span;
                   const t2 = x0 + (right / width) * span;
-                  chipAt(
+                  labelAt(
                     `${formatTimeValue(t1, span)} – ${formatTimeValue(t2, span)}`,
                     Math.min(left + 6, width - 120),
                     Math.max(top + 5, 4),
@@ -282,20 +277,13 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
               bx = Math.max(4, Math.min(width - boxW - 4, bx));
               const by = Math.max(4, Math.min(height - boxH - 4, info.fy * height - boxH / 2));
 
-              cx.beginPath();
-              cx.roundRect(bx, by, boxW, boxH, 6);
-              cx.globalAlpha = 0.96;
-              cx.fillStyle = t.surface;
-              cx.fill();
-              cx.globalAlpha = 1;
-              cx.strokeStyle = t.grid;
-              cx.lineWidth = 1;
-              cx.stroke();
-
+              cx.strokeStyle = t.surface;
+              cx.lineWidth = 2;
               cx.textAlign = "left";
               cx.textBaseline = "middle";
               for (let i = 0; i < lines.length; i++) {
                 cx.fillStyle = lines[i].color;
+                cx.strokeText(lines[i].text, bx + 9, by + 10 + i * lineH);
                 cx.fillText(lines[i].text, bx + 9, by + 10 + i * lineH);
               }
               }
@@ -338,7 +326,7 @@ export function drawScopeOverlay(cx: CanvasRenderingContext2D, ctx: ScopeOverlay
     pair: ctx.pair(), overlay: ctx.frameOverlay(),
   }));
   const hint = ctx.pinHint();
-  if (hint) chipAt(hint, 8, 8, dark ? "#93c5fd" : "#1d4ed8");
+  if (hint) labelAt(hint, 8, 8, dark ? "#93c5fd" : "#1d4ed8");
 }
 
 export interface XAxisContext {

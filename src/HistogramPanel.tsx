@@ -1,3 +1,4 @@
+import { GateSwitch, type GateBinding } from "./MeasurementControls";
 import { Canvas, computed, effect, signal, Text, token, View, type Accessor } from "nsh";
 import { Window } from "nsh/desktop";
 import { t } from "nsh/i18n";
@@ -12,6 +13,7 @@ const histogramGlobal = signal(false);
 export interface HistogramPanelProps {
   open: Accessor<boolean>;
   mode?: "overlay" | "window";
+  gate: GateBinding;
   range: Accessor<[number, number]>;
   fullRange: Accessor<[number, number]>;
   visibleChannels: Accessor<boolean[]>;
@@ -42,7 +44,7 @@ export function HistogramPanel(props: HistogramPanelProps) {
   });
   const request = computed<HistogramRequest | null>(() => {
     if (props.mode !== "window" && !props.open()) return null;
-    const [x0, x1] = histogramGlobal() ? props.fullRange() : props.range();
+    const [x0, x1] = props.gate.follow() ? props.gate.range() ?? [0, 0] : histogramGlobal() ? props.fullRange() : props.range();
     if (!(x1 > x0)) return null;
     const ch = activeChannel();
     const revision = mathRevision();
@@ -106,7 +108,9 @@ export function HistogramPanel(props: HistogramPanelProps) {
 
   const rangeLabel = computed(() => {
     const v = view();
-    if (!v || v.loading || !Number.isFinite(v.vmin) || !Number.isFinite(v.vmax)) return t("scope.calculating");
+    if (!v) return "—";
+    if (data()?.key === v.job.key && (v.loading || !Number.isFinite(v.vmin) || !Number.isFinite(v.vmax))) return t("measure.shortRange");
+    if (v.loading) return t("scope.calculating");
     return t("scope.histogramRange", { min: v.vmin.toFixed(3), max: v.vmax.toFixed(3) });
   });
 
@@ -118,6 +122,7 @@ export function HistogramPanel(props: HistogramPanelProps) {
             open={props.open}
             mode="window"
             range={props.range}
+            gate={props.gate}
             fullRange={props.fullRange}
             visibleChannels={props.visibleChannels}
             theme={props.theme}
@@ -157,6 +162,7 @@ export function HistogramPanel(props: HistogramPanelProps) {
       onPopout={props.mode === "window" ? undefined : openInWindow}
       content={() => (
         <View style={{ flex: 1, minHeight: 0, flexDirection: "column", gap: 6 }}>
+          <GateSwitch binding={props.gate} id="histogram-follow" />
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
             <Text class="text-muted-foreground" style={{ fontSize: 10, color: token("muted-foreground") }}>
               {t("scope.histogramScope")}
@@ -165,8 +171,8 @@ export function HistogramPanel(props: HistogramPanelProps) {
               role="button"
               testID="histogram-scope-visible"
               accessibilityLabel={t("scope.histogramVisible")}
-              accessibilityState={{ selected: !histogramGlobal() }}
-              onPress={() => histogramGlobal.set(false)}
+              accessibilityState={{ selected: (!props.gate.follow() && !histogramGlobal()) }}
+              onPress={() => { props.gate.follow.set(false); histogramGlobal.set(false); }}
               style={{
                 paddingLeft: 7,
                 paddingRight: 7,
@@ -175,15 +181,15 @@ export function HistogramPanel(props: HistogramPanelProps) {
                 borderRadius: 5,
                 cursor: "pointer",
                 borderWidth: 1,
-                borderColor: !histogramGlobal() ? "#3b82f6" : "rgba(127,127,127,0.18)",
-                backgroundColor: !histogramGlobal() ? "#3b82f6" : "rgba(127,127,127,0.06)",
+                borderColor: (!props.gate.follow() && !histogramGlobal()) ? "#3b82f6" : "rgba(127,127,127,0.18)",
+                backgroundColor: (!props.gate.follow() && !histogramGlobal()) ? "#3b82f6" : "rgba(127,127,127,0.06)",
               }}
             >
               <Text
                 style={{
                   fontSize: 10,
-                  fontWeight: !histogramGlobal() ? "700" : "500",
-                  color: !histogramGlobal() ? "#ffffff" : token("muted-foreground"),
+                  fontWeight: (!props.gate.follow() && !histogramGlobal()) ? "700" : "500",
+                  color: (!props.gate.follow() && !histogramGlobal()) ? "#ffffff" : token("muted-foreground"),
                 }}
               >
                 {t("scope.histogramVisible")}
@@ -193,8 +199,8 @@ export function HistogramPanel(props: HistogramPanelProps) {
               role="button"
               testID="histogram-scope-global"
               accessibilityLabel={t("scope.histogramGlobal")}
-              accessibilityState={{ selected: histogramGlobal() }}
-              onPress={() => histogramGlobal.set(true)}
+              accessibilityState={{ selected: !props.gate.follow() && histogramGlobal() }}
+              onPress={() => { props.gate.follow.set(false); histogramGlobal.set(true); }}
               style={{
                 paddingLeft: 7,
                 paddingRight: 7,
@@ -203,15 +209,15 @@ export function HistogramPanel(props: HistogramPanelProps) {
                 borderRadius: 5,
                 cursor: "pointer",
                 borderWidth: 1,
-                borderColor: histogramGlobal() ? "#3b82f6" : "rgba(127,127,127,0.18)",
-                backgroundColor: histogramGlobal() ? "#3b82f6" : "rgba(127,127,127,0.06)",
+                borderColor: !props.gate.follow() && histogramGlobal() ? "#3b82f6" : "rgba(127,127,127,0.18)",
+                backgroundColor: !props.gate.follow() && histogramGlobal() ? "#3b82f6" : "rgba(127,127,127,0.06)",
               }}
             >
               <Text
                 style={{
                   fontSize: 10,
-                  fontWeight: histogramGlobal() ? "700" : "500",
-                  color: histogramGlobal() ? "#ffffff" : token("muted-foreground"),
+                  fontWeight: !props.gate.follow() && histogramGlobal() ? "700" : "500",
+                  color: !props.gate.follow() && histogramGlobal() ? "#ffffff" : token("muted-foreground"),
                 }}
               >
                 {t("scope.histogramGlobal")}
