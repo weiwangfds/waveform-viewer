@@ -1,7 +1,7 @@
 {
   "name": "waveform-viewer",
   "id": "io.github.weiwangfds.waveformviewer",
-  "version": "1.4.2",
+  "version": "2.0.0",
   "build": 3,
   "icon": "icon.svg",
   "theme": "theme.json",
