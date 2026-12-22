@@ -52,7 +52,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # macos-latest (arm64) is capacity-constrained on hosted runners and
+          # jobs get cancelled after the acquisition window; the Intel pool
+          # still builds the universal binary (nsh package cross-compiles).
+          - os: macos-15-intel
             target: macos
             artifact: waveform-viewer-macos
             package_args: "--arch universal --sign -"
