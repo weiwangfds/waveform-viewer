@@ -127,6 +127,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Pick release notes
+        id: notes
+        shell: bash
+        run: |
+          file="docs/promotion/release-notes-${{ needs.meta.outputs.tag }}.md"
+          if [ -f "$file" ]; then
+            echo "file=$file" >> "$GITHUB_OUTPUT"
+          else
+            echo "file=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Download all build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -142,6 +156,7 @@ jobs:
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
           name: Waveform Viewer ${{ needs.meta.outputs.version }}
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.file }}
+          generate_release_notes: ${{ steps.notes.outputs.file == '' }}
           prerelease: ${{ contains(needs.meta.outputs.version, '-') }}
           files: release/*
