@@ -1,4 +1,5 @@
-import { computed, effect, keymap, signal, Storage, type Signal } from "nsh";
+import { computed, effect, keymap, signal, type Signal } from "nsh";
+import { editRecord } from "../browserEdits";
 import { t } from "nsh/i18n";
 import { bookmarkSample, channelLabel, formatTimeAdaptive } from "../scopeData";
 import { annotationHit, type Geometry } from "./drawAnnotations";
@@ -56,11 +57,20 @@ export function createAnnotations(ctx: Context) {
   let disposed = false;
   let revision = 0;
   let request = 0;
-  let saving = Promise.resolve();
   const busy = signal(false);
   const ready = signal(false);
   effect(() => () => { disposed = true; });
-  void Storage.getItem(key).then(raw => {
+  const record = editRecord(key, () => t("browser.notes", { name: ctx.path }), (raw) => {
+    if (disposed) return;
+    cancel();
+    revision++;
+    const latest = readAnnotations(raw);
+    items.set(latest);
+    for (const item of latest) nextId = Math.max(nextId, item.id + 1);
+    undoStack.set([]);
+    redoStack.set([]);
+  });
+  void record.initial.then(raw => {
     if (disposed) return;
     const saved = readAnnotations(raw);
     items.set(saved);
@@ -83,9 +93,9 @@ export function createAnnotations(ctx: Context) {
   const persist = (next: Annotation[]) => {
     revision++;
     items.set(next);
-    saving = saving.then(async () => {
-      await Storage.setItem(key, JSON.stringify(next));
-    }).catch(() => { if (!disposed) error.set(t("note.saveError")); });
+    void record.save(JSON.stringify(next)).catch(() => {
+      if (!disposed) error.set(t("note.saveError"));
+    });
   };
   const commit = (next: Annotation[]) => {
     if (!ready()) return;

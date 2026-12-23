@@ -1,6 +1,8 @@
 import { expect, open, test, type App } from "nsh/test";
-import { mkdir, stat, writeFile } from "fs/promises";
+import { exists, mkdir, readFile, stat, writeFile } from "fs/promises";
 import { sharedFileFromUrl, urlWithSharedFile } from "./src/webShare";
+import { webApiBase } from "./src/webApi";
+import { clampLibraryPage, libraryPageCount, libraryPageItems } from "./src/libraryPaging";
 import { formatSkew, parseSkewText } from "./src/scope/skew";
 
 const STORAGE_DIR_KEY = "waveform-storage-dir";
@@ -422,6 +424,32 @@ test("share links carry the waveform name in the file query parameter", () => {
   expect(urlWithSharedFile("/waveforms/?page=2", "a b.h5")).toBe("/waveforms/?page=2&file=a+b.h5");
 });
 
+test("library file list pages clamp and slice deterministically", () => {
+  expect(libraryPageCount(0)).toBe(1);
+  expect(libraryPageCount(10)).toBe(1);
+  expect(libraryPageCount(11)).toBe(2);
+  expect(libraryPageCount(25)).toBe(3);
+  expect(clampLibraryPage(0, 25)).toBe(1);
+  expect(clampLibraryPage(9, 25)).toBe(3);
+  expect(clampLibraryPage(2, 5)).toBe(1);
+  const files = Array.from({ length: 25 }, (_, i) => i);
+  expect(libraryPageItems(files, 1).join(",")).toBe("0,1,2,3,4,5,6,7,8,9");
+  expect(libraryPageItems(files, 2).join(",")).toBe("10,11,12,13,14,15,16,17,18,19");
+  expect(libraryPageItems(files, 3).join(",")).toBe("20,21,22,23,24");
+});
+
+test("web API base follows the page mount path", () => {
+  expect(webApiBase("http://viewer.example/")).toBe("/api");
+  expect(webApiBase("http://viewer.example/?file=a.h5")).toBe("/api");
+  expect(webApiBase("http://viewer.example/waveform-viewer/")).toBe("/waveform-viewer/api");
+  expect(webApiBase("http://viewer.example/waveform-viewer/?file=a.h5")).toBe("/waveform-viewer/api");
+  expect(webApiBase("http://viewer.example/waveform-viewer")).toBe("/waveform-viewer/api");
+  expect(webApiBase("http://viewer.example/waveform-viewer/index.html")).toBe("/waveform-viewer/api");
+  expect(webApiBase("http://viewer.example/index.html")).toBe("/api");
+  expect(webApiBase("/waveform-viewer/")).toBe("/waveform-viewer/api");
+  expect(webApiBase(null)).toBe("/api");
+});
+
 test("HDF5 oscilloscope captures import, list and open in the viewer", async () => {
   const dir = `/tmp/nsh-wave-h5-${Date.now()}`;
   const app = await open("./App.tsx", {
@@ -457,6 +485,99 @@ const openLibrary = async (dir: string) => {
   await app.waitFor("id:library-folder-all", { timeout: 20_000 });
   return app;
 };
+
+test("library sorting applies before paging and search resets the view", async () => {
+  const dir = `/tmp/nsh-wave-sort-${Date.now()}`;
+  await mkdir(dir, { recursive: true });
+  for (let i = 10; i <= 21; i++) {
+    await writeFile(`${dir}/scope-${i}.csv`, "0,0\n1,1\n".repeat(i));
+  }
+  const app = await openLibrary(dir);
+  await app.waitFor("id:library-pagination");
+  const first = () => app.texts().find((text) => text.startsWith("scope-"));
+  await app.press("id:library-sort-name");
+  expect(first()).toBe("scope-10.csv");
+  await app.press("id:library-page-next");
+  expect(first()).toBe("scope-20.csv");
+  await app.press("id:library-sort-size");
+  expect(first()).toBe("scope-21.csv");
+  expect(app.texts()).toContain("1 / 2");
+  await app.press("id:library-sort-size");
+  expect(first()).toBe("scope-10.csv");
+  await app.press("id:library-page-next");
+  await app.type("id:library-search-input", "scope-11");
+  expect(first()).toBe("scope-11.csv");
+  expect(app.shows("id:library-pagination")).toBe(false);
+  await app.keyboard.press("escape");
+  expect(app.value("id:library-search-input")).toBe("");
+  expect(first()).toBe("scope-10.csv");
+  await app.type("id:library-search-input", "no-matches");
+  await app.press("id:library-folder-default");
+  expect(app.value("id:library-search-input")).toBe("");
+  expect(app.texts()).toContain("1 / 2");
+});
+
+test("library nested folders collapse and stay reachable on narrow screens", async () => {
+  const app = await openLibrary(`/tmp/nsh-wave-tree-${Date.now()}`);
+  for (const name of ["Parent", "Child"]) {
+    await app.press("id:folder-new");
+    await app.type("id:folder-name-input", name);
+    await app.press("id:folder-editor-save");
+    await app.waitFor(`id:library-folder-${name}`);
+    await app.press(`id:library-folder-${name}`);
+  }
+  await app.press("id:folder-toggle-Parent");
+  expect(app.shows("id:library-folder-Child")).toBe(false);
+  await app.press("id:folder-toggle-Parent");
+  await app.waitFor("id:library-folder-Child");
+  await app.setViewport(425, 760);
+  await app.press("id:toggle-folders");
+  await app.press("id:library-folder-Parent");
+  expect(app.texts()).toContain("上传到：Parent");
+  expect(app.layout("id:upload-wave")?.clipped).toBe(false);
+  await app.type("id:library-search-input", "missing");
+  await app.waitUntil(() => app.texts().includes("没有匹配的文件"));
+  await app.press("id:library-empty-action");
+  expect(app.value("id:library-search-input")).toBe("");
+  expect(app.texts()).toContain("此文件夹为空");
+});
+
+test("library move picker shows nested paths and supports cancelling", async () => {
+  const dir = `/tmp/nsh-wave-move-${Date.now()}`;
+  await mkdir(dir, { recursive: true });
+  await writeFile(`${dir}/input.csv`, "0,0\n1,1\n");
+  const app = await openLibrary(dir);
+  await app.waitFor("id:wave-file-input.csv");
+  for (const name of ["Lab", "Power"]) {
+    await app.press("id:folder-new");
+    await app.type("id:folder-name-input", name);
+    await app.press("id:folder-editor-save");
+    await app.waitFor(`id:library-folder-${name}`);
+    await app.press(`id:library-folder-${name}`);
+  }
+  await app.press("id:library-folder-all");
+  await app.press("id:wave-move-input.csv");
+  await app.waitFor("id:library-move-cancel");
+  expect(app.texts()).toContain("Lab / Power");
+  await app.press("id:library-move-cancel");
+  expect(app.accessibility("id:wave-file-folder-input.csv")?.label).toBe("默认文件夹");
+  await app.press("id:wave-move-input.csv");
+  await app.press("Lab / Power");
+  await app.waitUntil(() => app.accessibility("id:wave-file-folder-input.csv")?.label === "Power");
+  await app.press("id:wave-file-folder-input.csv");
+  expect(app.texts()).toContain("上传到：Power");
+  expect(app.shows("id:wave-file-input.csv")).toBe(true);
+
+  await app.setViewport(390, 760);
+  await app.press("id:wave-actions-input.csv");
+  await app.chooseMenuItem("重命名");
+  await app.waitFor("id:wave-rename-input-input.csv");
+  await app.keyboard.press("escape");
+  expect(app.shows("id:wave-rename-input-input.csv")).toBe(false);
+  await app.press("id:toggle-folders");
+  await app.keyboard.press("mod+f");
+  expect(app.layout("id:library-search-input")?.clipped).toBe(false);
+});
 
 test("the library header shows the app version", async () => {
   const app = await openLibrary(`/tmp/nsh-wave-version-${Date.now()}`);
@@ -568,7 +689,7 @@ test("files dropped from the file manager import into the selected folder", asyn
   await app.dropFiles("id:home-screen", [`file://${dir}/dropped.csv`]);
   await app.waitUntil(() => app.shows("id:wave-file-dropped.csv"), { timeout: 20_000 });
 
-  // The upload card is itself a drop target for file-manager drags.
+  // The whole file pane is a drop target for file-manager drags.
   await writeFile(`${dir}/zoned.csv`, "0,0\n1,1\n2,0.2\n");
   await app.dropFiles("id:upload-drop-zone", [`file://${dir}/zoned.csv`]);
   await app.waitUntil(() => app.shows("id:wave-file-zoned.csv"), { timeout: 20_000 });
@@ -588,6 +709,12 @@ test("library search matches names, tags and remarks across folders", async () =
   await app.waitFor("id:wave-tags-input-alpha.csv");
   await app.type("id:wave-tags-input-alpha.csv", "spike 峰值");
   await app.press("id:wave-meta-save-alpha.csv");
+
+  await app.waitFor("id:wave-tag-alpha.csv-spike");
+  await app.press("id:wave-tag-alpha.csv-spike");
+  expect(app.value("id:library-search-input")).toBe("#spike");
+  expect(app.shows("id:wave-file-beta.csv")).toBe(false);
+  await app.press("id:library-search-clear");
 
   // File alpha into its own folder.
   await app.press("id:folder-new");
@@ -2429,6 +2556,84 @@ test("report panel switches channels from A/B selectors and swap button", async 
   expect(app.accessibility("id:report-channel-a-0")?.selected).toBe(true);
   expect(app.accessibility("id:report-channel-b-2")?.selected).toBe(true);
   expect(app.accessibility("id:report-channel-b-1")?.selected).toBe(false);
+});
+
+test("library selection spans pages, respects search and supports ranges", async () => {
+  const dir = `/tmp/nsh-wave-selection-${Date.now()}`;
+  await mkdir(dir, { recursive: true });
+  for (let i = 10; i < 22; i++) await writeFile(`${dir}/demo-${i}.csv`, "0,1\n1,2\n");
+  const app = await openLibrary(dir);
+  await app.waitFor("id:library-select-all");
+  await app.press("id:library-sort-name");
+  await app.press("id:wave-select-demo-10.csv");
+  expect(app.accessibility("id:library-select-all")?.checked).toBe("mixed");
+  await app.keyboard.down("shift");
+  await app.press("id:wave-select-demo-12.csv");
+  await app.keyboard.up("shift");
+  expect(app.texts()).toContain("已选 3 / 12 项");
+  await app.press("id:library-page-next");
+  await app.press("id:library-select-page");
+  expect(app.texts()).toContain("已选 5 / 12 项");
+  await app.press("id:library-select-all");
+  expect(app.texts()).toContain("已选 12 / 12 项");
+  await app.press("id:library-page-prev");
+  expect(app.accessibility("id:wave-select-demo-15.csv")?.checked).toBe("true");
+  await app.press("id:library-select-all");
+  expect(app.shows("id:selection-bar")).toBe(false);
+  await app.keyboard.press("mod+a");
+  expect(app.texts()).toContain("已选 12 / 12 项");
+  await app.type("id:library-search-input", "demo-2");
+  expect(app.shows("id:selection-bar")).toBe(false);
+  await app.press("id:library-select-all");
+  expect(app.texts()).toContain("已选 2 / 2 项");
+  await app.press("id:selection-delete");
+  await app.press("id:selection-delete-cancel");
+  expect(app.texts()).toContain("已选 2 / 2 项");
+  await app.press("id:selection-delete");
+  await app.press("id:selection-delete-confirm");
+  await app.waitUntil(() => app.texts().includes("已删除 2 个文件"));
+  expect(await exists(`${dir}/demo-20.csv`)).toBe(false);
+  expect(await exists(`${dir}/demo-21.csv`)).toBe(false);
+  expect(await exists(`${dir}/demo-10.csv`)).toBe(true);
+  await app.press("id:library-search-clear");
+  expect(app.shows("id:library-pagination")).toBe(false);
+});
+
+test("library exports and moves only checked files", async () => {
+  const dir = `/tmp/nsh-wave-checked-${Date.now()}`;
+  const app = await openLibrary(dir);
+  app.onPick(() => ["one.csv", "two.csv", "other.csv"].map((name) => ({
+    name, type: "text/csv", data: encodeText(makeTwoChannelCsv(160)),
+  })));
+  await app.press("id:upload-wave");
+  await app.waitFor("id:wave-file-other.csv", { timeout: 20_000 });
+  await app.press("id:folder-new");
+  await app.type("id:folder-name-input", "Target");
+  await app.press("id:folder-editor-save");
+  await app.waitFor("id:library-folder-Target");
+  await app.press("id:wave-select-one.csv");
+  expect(app.shows("id:batch-export")).toBe(false);
+  await app.press("id:wave-select-two.csv");
+  expect(app.shows("id:batch-export")).toBe(false);
+  await app.press("id:selection-export");
+  await app.waitUntil(() => app.texts().some((line) => line.includes("已打包 2 个文件")));
+  const path = app.texts().find((line) => line.includes("已打包 2 个文件"))!.split("文件到 ")[1];
+  const archive = new TextDecoder().decode(await readFile(path));
+  expect(archive).toContain("one.csv");
+  expect(archive).toContain("two.csv");
+  expect(archive).not.toContain("other.csv");
+  await app.press("id:selection-move");
+  await app.press("id:library-move-dialog >> Target");
+  await app.waitUntil(() => app.texts().includes("已移动 2 个文件"));
+  expect(app.shows("id:selection-bar")).toBe(false);
+  expect(app.shows("id:batch-export")).toBe(true);
+  await app.press("id:library-folder-Target");
+  expect(app.shows("id:wave-file-one.csv")).toBe(true);
+  expect(app.shows("id:wave-file-two.csv")).toBe(true);
+  expect(app.shows("id:wave-file-other.csv")).toBe(false);
+  await app.press("id:library-select-all");
+  await app.press("id:library-folder-all");
+  expect(app.shows("id:selection-bar")).toBe(false);
 });
 
 test("library batch export summarizes metrics for every library file", async () => {

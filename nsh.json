@@ -1,8 +1,8 @@
 {
   "name": "waveform-viewer",
   "id": "io.github.weiwangfds.waveformviewer",
-  "version": "2.1.1",
-  "build": 3,
+  "version": "2.2.0",
+  "build": 4,
   "icon": "icon.svg",
   "theme": "theme.json",
   "appearance": "system",
@@ -20,7 +20,7 @@
     "homeDir": true,
     "picker": true,
     "application": true,
-    "openUrl": { "schemes": ["https"] },
+    "openUrl": { "schemes": ["http", "https"] },
     "host": ["waveform.*"],
     "network": {
       "hosts": ["*"]

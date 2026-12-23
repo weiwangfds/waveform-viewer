@@ -1,4 +1,4 @@
-import { Canvas, Text } from "nsh";
+import { Canvas, Text, token } from "nsh";
 import { Tooltip } from "nsh/base";
 import { resolveTheme } from "nsh-o11y";
 
@@ -29,6 +29,10 @@ export type IconName =
   | "locate"
   | "search"
   | "close"
+  | "upload"
+  | "sidebar"
+  | "grid"
+  | "more"
   | "download"
   | "folder"
   | "folderOpen"
@@ -39,7 +43,7 @@ export type IconName =
 export interface IconProps {
   name: IconName;
   size?: number;
-  color?: "foreground" | "muted" | "inverse";
+  color?: "foreground" | "muted" | "inverse" | "accent" | "danger";
 }
 
 export function Icon(props: IconProps) {
@@ -49,7 +53,7 @@ export function Icon(props: IconProps) {
       style={{ width: size, height: size, pointerEvents: "none" }}
       draw={(cx, { width, height }) => {
         const t = resolveTheme(undefined, "system-ui", 11);
-        const color = props.color === "inverse" ? "#ffffff" : props.color === "muted" ? t.muted : t.text;
+        const color = props.color === "danger" ? token("destructive") : props.color === "accent" ? token("accent-foreground") : props.color === "inverse" ? "#ffffff" : props.color === "muted" ? t.muted : t.text;
         const unit = Math.min(width, height) / 16;
         cx.save();
         cx.scale(unit, unit);
@@ -351,6 +355,41 @@ export function Icon(props: IconProps) {
             line(12.2, 3.8, 3.8, 12.2);
             break;
           }
+          case "sidebar": {
+            cx.beginPath();
+            cx.roundRect(1.6, 2.3, 12.8, 11.4, 2);
+            stroke();
+            line(6, 2.5, 6, 13.5);
+            break;
+          }
+          case "grid": {
+            for (const x of [2, 9.2]) for (const y of [2, 9.2]) {
+              cx.beginPath();
+              cx.roundRect(x, y, 4.8, 4.8, 1);
+              stroke();
+            }
+            break;
+          }
+          case "more": {
+            for (const x of [3, 8, 13]) {
+              cx.beginPath();
+              cx.arc(x, 8, 1.2, 0, Math.PI * 2);
+              cx.fill();
+            }
+            break;
+          }
+          case "upload": {
+            line(8, 2, 8, 10);
+            line(4.7, 5.3, 8, 2);
+            line(11.3, 5.3, 8, 2);
+            cx.beginPath();
+            cx.moveTo(2.2, 10);
+            cx.lineTo(2.2, 13.5);
+            cx.lineTo(13.8, 13.5);
+            cx.lineTo(13.8, 10);
+            stroke();
+            break;
+          }
           case "download": {
             line(8, 2.4, 8, 9.8);
             cx.beginPath();
@@ -385,8 +424,10 @@ export function Icon(props: IconProps) {
             cx.lineTo(6.2, 3.6);
             cx.lineTo(7.6, 5.2);
             cx.lineTo(12.4, 5.2);
-            line(12.4, 7.2, 14.3, 7.2);
-            cx.moveTo(14.3, 7.2);
+            cx.lineTo(12.4, 7.2);
+            cx.moveTo(1.9, 12.8);
+            cx.lineTo(3.8, 7.2);
+            cx.lineTo(14.3, 7.2);
             cx.lineTo(12.6, 12.8);
             cx.lineTo(1.9, 12.8);
             stroke();

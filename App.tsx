@@ -12,6 +12,7 @@ import { WaveformViewer } from "./src/WaveformViewer";
 import { waveCachePath } from "./src/scopeData";
 import { installNativeWaveBackend } from "./src/nativeWaveBackend";
 import { guideStorageKey } from "./src/scope/guides";
+import { deleteCaptures } from "./src/libraryBatch";
 import { buildBatchReport } from "./src/batchReport";
 import { loadLanguage } from "./src/i18n";
 import { SopPage } from "./src/SopPage";
@@ -582,12 +583,14 @@ function App() {
         persistFileMeta(next);
       }
       try {
-        const oldKey = guideStorageKey(oldWfm);
-        const newKey = guideStorageKey(newWfm);
-        const saved = await Storage.getItem(oldKey);
-        if (saved) {
-          await Storage.setItem(newKey, saved);
-          await Storage.removeItem(oldKey);
+        for (const [before, after] of [[oldCsv, newCsv], [oldWfm, newWfm]]) {
+          for (const prefix of [guideStorageKey(""), "waveform-markup:"]) {
+            const saved = await Storage.getItem(prefix + before);
+            if (saved) {
+              await Storage.setItem(prefix + after, saved);
+              await Storage.removeItem(prefix + before);
+            }
+          }
         }
       } catch {
         // Guide migration is best-effort; the rename itself succeeded.
@@ -600,30 +603,25 @@ function App() {
     }
   };
 
-  const deleteWaveFile = async (file: WaveformFile) => {
+  const deleteWaveFiles = async (names: string[]) => {
     const dir = storageDir();
-    if (!dir) return;
-    const targets = [waveCachePath(join(dir, file.name)), join(dir, file.name)];
-    const removed = new Set<string>();
-    try {
-      for (const target of targets) {
-        if (removed.has(target)) continue;
-        removed.add(target);
-        if (await exists(target)) await unlink(target);
-      }
-      const current = fileMeta();
-      if (current[file.name]) {
-        const next = { ...current };
-        delete next[file.name];
-        persistFileMeta(next);
-      }
-      await Storage.removeItem(guideStorageKey(waveCachePath(join(dir, file.name)))).catch(() => {});
-      await runCatalog({ op: "forget", name: file.name }, false);
-      await loadFiles(dir);
-      notice.set({ kind: "info", text: t("app.file.deleted", { name: file.name }) });
-    } catch (error) {
-      notice.set({ kind: "error", text: t("app.file.deleteFailed", { error: errorText(error) }) });
-    }
+    if (!dir) return names;
+    return deleteCaptures(names, {
+      remove: async (name) => {
+        const source = join(dir, name);
+        for (const target of [waveCachePath(source), source]) {
+          if (await exists(target)) await unlink(target);
+        }
+      },
+      editPaths: (name) => [join(dir, name), waveCachePath(join(dir, name))],
+      metadata: fileMeta,
+      persist: persistFileMeta,
+      refresh: async (removed) => {
+        if (removed.length) await runCatalog({ op: "forgetMany", names: removed }, false);
+        await loadFiles(dir, true);
+      },
+      notify: (value) => notice.set(value),
+    });
   };
 
   const saveFileMeta = (file: WaveformFile, nextMeta: WaveFileMeta) => {
@@ -665,6 +663,33 @@ function App() {
     screen.set("home");
     const dir = storageDir();
     if (dir) void loadFiles(dir);
+  };
+
+  const moveSelected = async (names: string[], folder: number) => {
+    const updated = await runCatalog({ op: "assignMany", names, folder });
+    if (!updated) return false;
+    notice.set({ kind: "info", text: t("library.movedCount", { count: names.length }) });
+    return true;
+  };
+
+  const exportArchive = async (names: string[]) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const name = `waveforms-${stamp}.zip`;
+    notice.set(null);
+    try {
+      const dir = storageDir();
+      if (!dir) return;
+      const path = join(dir, "exports", name);
+      const cached = await WaveFiles.exportArchive(dir, path, names);
+      notice.set({
+        kind: "info",
+        text: cached > 0
+          ? t("library.zipCached", { count: names.length, cached, path })
+          : t("library.zipSaved", { count: names.length, path }),
+      });
+    } catch (error) {
+      notice.set({ kind: "error", text: t("app.batch.failed", { error: errorText(error) }) });
+    }
   };
 
   const batchExport = async () => {
@@ -762,11 +787,13 @@ function App() {
                           const dir = storageDir();
                           if (dir) void loadFiles(dir);
                         }}
-                        onBatchExport={() => void batchExport()}
+                        onBatchExport={batchExport}
+                        onExportFiles={exportArchive}
+                        onMoveSelected={moveSelected}
                         onChangeStorage={changeStorage}
                         onOpen={openFile}
                         onRename={(file, nextName) => void renameWaveFile(file, nextName)}
-                        onDelete={(file) => void deleteWaveFile(file)}
+                        onDeleteFiles={deleteWaveFiles}
                         onSaveMeta={saveFileMeta}
                         onRetryBuild={(task) => void retryBuild(task)}
                         onDismissBuild={(task) => removeBuild(task.id)}

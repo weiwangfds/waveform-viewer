@@ -1,4 +1,5 @@
-import { Canvas, OffscreenCanvas, computed, effect, keymap, pixelRatio, Scroll, signal, Storage, Text, token, View, type Accessor, type GestureResponderEvent, type ScrollRef, type Signal, type ViewRef, type WheelEvent } from "nsh";
+import { Canvas, OffscreenCanvas, computed, effect, keymap, pixelRatio, Scroll, signal, Text, token, View, type Accessor, type GestureResponderEvent, type ScrollRef, type Signal, type ViewRef, type WheelEvent } from "nsh";
+import { editRecord } from "./browserEdits";
 import { Window, type MenuItem } from "nsh/desktop";
 import { isDark, resolveTheme } from "nsh-o11y";
 import {
@@ -742,17 +743,33 @@ export function ScopeChart(props: ScopeChartProps) {
   let guidesReady = false;
   const undoGuides = signal<GuideState[]>([]);
   const redoGuides = signal<GuideState[]>([]);
-  void Storage.getItem(storageKey).then(raw => {
+  const guideStorageError = signal(false);
+  const guideRecord = editRecord(storageKey, () => t("browser.guides", { name: props.path }), (raw) => {
+    if (disposed) return;
+    invalidateSnaps();
+    committed = parseGuides(raw);
+    guides.set(committed);
+    undoGuides.set([]);
+    redoGuides.set([]);
+    activeGuide.set(null);
+    editingFrame.set(undefined);
+    renameFrame.set(null);
+    panel.set(null);
+  });
+  void guideRecord.initial.then(raw => {
     guidesReady = true;
     if (!touched) {
       committed = parseGuides(raw);
       guides.set(committed);
     }
-  }).catch(() => {});
+  }).catch(() => { guideStorageError.set(true); });
 
   const persistGuides = (state: GuideState) => {
     committed = state;
-    void Storage.setItem(storageKey, JSON.stringify(state)).catch(() => {});
+    void guideRecord.save(JSON.stringify(state)).then(
+      () => guideStorageError.set(false),
+      () => guideStorageError.set(true),
+    );
   };
   // Pointer moves and creation of a second endpoint are previews. Record one
   // undo step for the completed drag or pair, including its final snap.
@@ -1810,6 +1827,9 @@ export function ScopeChart(props: ScopeChartProps) {
         overflow: "hidden",
       }}
     >
+      <If when={guideStorageError()}>
+        <Text class="text-destructive" style={{ fontSize: 12, padding: 8 }}>{t("browser.guideError")}</Text>
+      </If>
       <AnnotationBar notes={notes} container={chartSize} theme={theme} />
       <View
         testID="lanes-viewport"

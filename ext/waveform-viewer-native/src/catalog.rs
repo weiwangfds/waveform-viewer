@@ -15,8 +15,10 @@ pub enum Command {
     MoveFolder { id: i64, parent: i64 },
     Remove { id: i64 },
     Assign { name: String, folder: i64 },
+    AssignMany { names: Vec<String>, folder: i64 },
     RenameFile { name: String, next: String },
     Forget { name: String },
+    ForgetMany { names: Vec<String> },
 }
 
 fn sql_error(e: rusqlite::Error) -> String {
@@ -77,6 +79,11 @@ pub fn execute(root: &Path, command: Command) -> Result<Value, String> {
         .map_err(sql_error)
     };
     let mut created = None;
+    let command = match command {
+        Command::Assign { name, folder } => Command::AssignMany { names: vec![name], folder },
+        Command::Forget { name } => Command::ForgetMany { names: vec![name] },
+        other => other,
+    };
     match command {
         Command::Sync { names } => {
             // Never replace existing assignments when discovering older files.
@@ -98,16 +105,17 @@ pub fn execute(root: &Path, command: Command) -> Result<Value, String> {
             .map_err(sql_error)?;
             created = Some(tx.last_insert_rowid());
         }
-        Command::Assign { name, folder } => {
+        Command::AssignMany { names, folder } => {
             if !exists(folder)? {
                 return Err("folder_missing".into());
             }
-            tx.execute(
+            let mut assign = tx.prepare(
                 "INSERT INTO wave_files(name,folder) VALUES(?1,?2)
-                        ON CONFLICT(name) DO UPDATE SET folder=excluded.folder",
-                params![name, folder],
-            )
-            .map_err(sql_error)?;
+                 ON CONFLICT(name) DO UPDATE SET folder=excluded.folder",
+            ).map_err(sql_error)?;
+            for name in names {
+                assign.execute(params![name, folder]).map_err(sql_error)?;
+            }
         }
         Command::RenameFile { name, next } => {
             tx.execute(
@@ -116,10 +124,13 @@ pub fn execute(root: &Path, command: Command) -> Result<Value, String> {
             )
             .map_err(sql_error)?;
         }
-        Command::Forget { name } => {
-            tx.execute("DELETE FROM wave_files WHERE name=?1", [name])
-                .map_err(sql_error)?;
+        Command::ForgetMany { names } => {
+            let mut remove = tx.prepare("DELETE FROM wave_files WHERE name=?1").map_err(sql_error)?;
+            for name in names {
+                remove.execute([name]).map_err(sql_error)?;
+            }
         }
+        Command::Assign { .. } | Command::Forget { .. } => unreachable!(),
         Command::Rename { id, .. } | Command::MoveFolder { id, .. } | Command::Remove { id }
             if id <= 1 || !exists(id)? =>
         {

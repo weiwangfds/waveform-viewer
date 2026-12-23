@@ -62,7 +62,8 @@ An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX +
 - Automatic visible-range measurements: Vpp, Vmax, Vmin, Mean, RMS, AC RMS, Frequency, Duty, Period, Rise/Fall time, Pulse widths, Top/Base/Vamp, Overshoot/Preshoot and edge counts
 - Offline FFT spectrum per visible channel: Rectangular, Hann, Hamming, Blackman-Harris and Flat-top windows, Vpk / dB re 1 Vpk / PSD scales, candidate peaks, band RMS, quality warnings, peak frequency/amplitude and THD
 - Compare & report panel: side-by-side channel metrics with B−A and relative change, lightweight JSON / CSV / PNG export
-- Batch export: full-capture metrics for every library file as JSON and CSV
+- Use Shift to select a range or Ctrl/Cmd+A to select all matches across pages. Move or delete the selection, or download it as a ZIP. Desktop imports with only a cache are included under `.waveforms/`.
+- With no files selected, use Batch export to save full-capture metrics for the entire library as JSON and CSV.
 - Multiple virtual math channels M and M2 with A+B, A−B, A×B, A÷B, −A, |A|, A² and A−REF operations; math values work with waveform lanes, guides, auto measurements, FFT, trigger search and histograms
 - Reference waveform overlay from library captures aligned by time, with reference range and channel metadata
 - Offline oscilloscope-style trigger search over the full capture: level, transition, pulse width, glitch, runt, dropout, window and slew-rate conditions, multi-channel AND/OR combinations, click-to-jump with a dashed trigger marker, plus per-channel amplitude histograms (visible or full capture)
@@ -154,6 +155,8 @@ docker build \
 ```
 
 GitHub Actions always builds with the official `rust:1.98-bookworm` and `debian:bookworm-slim` images.
+
+**Shared library.** Anyone with access to this service can download, move, rename and delete shared files. Keep only shareable captures in the data directory. Annotations, guides, tags and remarks are stored in the current browser profile. A shared link opens the waveform without transferring these edits. When tabs edit the same record, the second tab can load the latest changes or explicitly overwrite them. Clearing site data removes local edits.
 
 Open `http://localhost:8080`. Upload CSV or supported oscilloscope captures in the browser, then use the same viewer, measurements, FFT, trigger search, histogram, math channels and reference waveform features. Data and caches are stored in the `/data` volume. Opening a waveform puts its file name in the page address (`/?file=capture.h5`), so the link can be shared and reopens that capture directly; the browser back/forward buttons move between the library and the opened waveform.
 

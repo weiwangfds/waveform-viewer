@@ -8,6 +8,8 @@ import { WaveformViewer } from "./src/WaveformViewer";
 import { loadAppearance } from "./src/appearance";
 import { loadLanguage } from "./src/i18n";
 import { guideStorageKey } from "./src/scope/guides";
+import { EditConflicts, loadEdit, saveEdit } from "./src/browserEdits";
+import { deleteCaptures } from "./src/libraryBatch";
 import { buildBatchReport } from "./src/batchReport";
 import { saveExportFile } from "./src/exportFile";
 import {
@@ -31,12 +33,10 @@ import {
   type CatalogState,
 } from "./src/libraryFolders";
 import { sharedFileFromUrl, urlWithSharedFile } from "./src/webShare";
+import { webApiBase } from "./src/webApi";
 
-const API_BASE = "/api";
 const FILE_META_KEY = "waveform-file-meta";
 const LIBRARY_FOLDER_KEY = "waveform-library-folder";
-
-installWebWaveBackend({ apiBase: API_BASE });
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -84,8 +84,13 @@ async function delay(ms: number): Promise<void> {
 function AppWeb() {
   loadAppearance();
   loadLanguage();
+  const pageUrl = UrlScheme.url();
+  // The page may be mounted under a reverse-proxy subpath (`/waveform-viewer/`);
+  // keep API requests under the same prefix.
+  const API_BASE = webApiBase(pageUrl);
+  installWebWaveBackend({ apiBase: API_BASE });
   // A shared address (`/?file=<name>`) opens that waveform straight away.
-  const initialSharedFile = sharedFileFromUrl(UrlScheme.url());
+  const initialSharedFile = sharedFileFromUrl(pageUrl);
   const screen = signal<"home" | "viewer" | "sop">(initialSharedFile ? "viewer" : "home");
   const selectedName = signal<string | null>(initialSharedFile);
   const files = signal<WaveformFile[]>([]);
@@ -196,34 +201,36 @@ function AppWeb() {
     }
   };
 
+  let metaVersion: string | null = null;
+  const parseMeta = (raw: string | null): Record<string, WaveFileMeta> => {
+    const next: Record<string, WaveFileMeta> = {};
+    if (!raw) return next;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return next;
+    for (const [name, value] of Object.entries(parsed)) {
+      if (!value || typeof value !== "object") continue;
+      const record = value as { remark?: unknown; tags?: unknown };
+      const remark = typeof record.remark === "string" ? record.remark.slice(0, 300) : "";
+      const tags = Array.isArray(record.tags)
+        ? record.tags.filter((tag): tag is string => typeof tag === "string")
+            .map((tag) => tag.trim().replace(/^#+/, ""))
+            .filter((tag, index, all) => tag && all.indexOf(tag) === index).slice(0, 20)
+        : [];
+      if (remark || tags.length) next[name] = { remark, tags };
+    }
+    return next;
+  };
+  const loadMetadata = async () => {
+    try {
+      const raw = await loadEdit(FILE_META_KEY);
+      fileMeta.set(parseMeta(raw));
+      metaVersion = raw;
+    } catch {
+      notice.set({ kind: "error", text: t("browser.storageError") });
+    }
+  };
   effect(() => {
-    void Storage.getItem(FILE_META_KEY)
-      .then((raw) => {
-        if (!raw) return;
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(raw);
-        } catch {
-          return;
-        }
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
-        const next: Record<string, WaveFileMeta> = {};
-        for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
-          if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-          const record = value as { remark?: unknown; tags?: unknown };
-          const remark = typeof record.remark === "string" ? record.remark.slice(0, 300) : "";
-          const tags = Array.isArray(record.tags)
-            ? record.tags
-                .filter((tag): tag is string => typeof tag === "string")
-                .map((tag) => tag.trim().replace(/^#+/, ""))
-                .filter((tag, index, all) => tag.length > 0 && all.indexOf(tag) === index)
-                .slice(0, 20)
-            : [];
-          if (remark || tags.length) next[name] = { remark, tags };
-        }
-        fileMeta.set(next);
-      })
-      .catch(() => {});
+    void loadMetadata();
     void loadFiles();
   });
 
@@ -246,9 +253,30 @@ function AppWeb() {
     });
   });
 
-  const persistFileMeta = (next: Record<string, WaveFileMeta>) => {
-    fileMeta.set(next);
-    void Storage.setItem(FILE_META_KEY, JSON.stringify(next)).catch(() => {});
+  const persistFileMeta = async (next: Record<string, WaveFileMeta>) => {
+    // A change to a different file in another tab merges without a prompt.
+    const base = fileMeta();
+    const keys = new Set([...Object.keys(base), ...Object.keys(next)]);
+    const changed = [...keys].filter((key) => JSON.stringify(base[key]) !== JSON.stringify(next[key]));
+    try {
+      const saved = await saveEdit(FILE_META_KEY, metaVersion, JSON.stringify(next), t("browser.meta"), (raw) => {
+        const current = parseMeta(raw);
+        let conflict = false;
+        for (const key of changed) {
+          const latest = JSON.stringify(current[key]);
+          if (latest !== JSON.stringify(base[key]) && latest !== JSON.stringify(next[key])) conflict = true;
+          if (next[key]) current[key] = next[key];
+          else delete current[key];
+        }
+        return { value: JSON.stringify(current), conflict };
+      });
+      metaVersion = saved.value;
+      fileMeta.set(parseMeta(saved.value));
+      return saved.applied;
+    } catch {
+      notice.set({ kind: "error", text: t("browser.storageError") });
+      return false;
+    }
   };
 
   const patchBuild = (id: string, patch: Partial<BuildTask>) => {
@@ -660,18 +688,19 @@ function AppWeb() {
         const next = { ...current };
         next[nextName] = next[file.name];
         delete next[file.name];
-        persistFileMeta(next);
+        await persistFileMeta(next);
       }
       try {
-        const oldKey = guideStorageKey(file.name);
-        const newKey = guideStorageKey(nextName);
-        const savedGuides = await Storage.getItem(oldKey);
-        if (savedGuides) {
-          await Storage.setItem(newKey, savedGuides);
-          await Storage.removeItem(oldKey);
+        for (const prefix of ["waveform-markup:", guideStorageKey("")]) {
+          const oldKey = prefix + file.name;
+          const raw = await loadEdit(oldKey);
+          if (raw !== null) {
+            const saved = await saveEdit(prefix + nextName, null, raw, nextName);
+            if (saved.applied) await saveEdit(oldKey, raw, null, file.name);
+          }
         }
       } catch {
-        // Guide migration is best-effort.
+        // Local edits are migrated independently of the server rename.
       }
       await loadFiles(true);
       notice.set({ kind: "info", text: t("app.file.renamed", { name: nextName }) });
@@ -680,31 +709,24 @@ function AppWeb() {
     }
   };
 
-  const deleteWaveFile = async (file: WaveformFile) => {
-    try {
-      await deleteWebFile(API_BASE, file.name);
-      const current = fileMeta();
-      if (current[file.name]) {
-        const next = { ...current };
-        delete next[file.name];
-        persistFileMeta(next);
-      }
-      await Storage.removeItem(guideStorageKey(file.name)).catch(() => {});
-      await loadFiles(true);
-      notice.set({ kind: "info", text: t("app.file.deleted", { name: file.name }) });
-    } catch (error) {
-      notice.set({ kind: "error", text: t("app.file.deleteFailed", { error: errorText(error) }) });
-    }
-  };
+  const deleteWaveFiles = (names: string[]) => deleteCaptures(names, {
+    remove: (name) => deleteWebFile(API_BASE, name),
+    editPaths: (name) => [name],
+    metadata: fileMeta,
+    persist: persistFileMeta,
+    refresh: () => loadFiles(true),
+    notify: (value) => notice.set(value),
+  });
 
-  const saveFileMeta = (file: WaveformFile, nextMeta: WaveFileMeta) => {
+  const saveFileMeta = async (file: WaveformFile, nextMeta: WaveFileMeta) => {
     const next = { ...fileMeta() };
     const remark = nextMeta.remark.trim().slice(0, 300);
     const tags = nextMeta.tags.slice(0, 20);
     if (!remark && tags.length === 0) delete next[file.name];
     else next[file.name] = { remark, tags };
-    persistFileMeta(next);
-    notice.set({ kind: "info", text: t("app.meta.saved", { name: file.name }) });
+    if (await persistFileMeta(next)) {
+      notice.set({ kind: "info", text: t("app.meta.saved", { name: file.name }) });
+    }
   };
 
   const openFile = (file: WaveformFile) => {
@@ -718,6 +740,27 @@ function AppWeb() {
     selectedName.set(null);
     syncShareUrl(null, "push");
     void loadFiles();
+  };
+
+  const moveSelected = async (names: string[], folder: number) => {
+    const updated = await runCatalog({ op: "assignMany", names, folder });
+    if (!updated) return false;
+    notice.set({ kind: "info", text: t("library.movedCount", { count: names.length }) });
+    return true;
+  };
+
+  const exportArchive = async (names: string[]) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const name = `waveforms-${stamp}.zip`;
+    notice.set(null);
+    try {
+      const saved = await host.call<boolean>("waveform.downloadArchive", {
+        names, name,
+      }, { timeout: 0 });
+      if (saved) notice.set({ kind: "info", text: t("library.zipWeb", { count: names.length }) });
+    } catch (error) {
+      notice.set({ kind: "error", text: t("app.batch.failed", { error: errorText(error) }) });
+    }
   };
 
   const batchExport = async () => {
@@ -793,12 +836,14 @@ function AppWeb() {
             onMoveFolder={moveFolder}
             onMoveFile={moveFileToFolder}
             onUpload={() => void uploadWaveforms()}
-            onRefresh={() => void loadFiles()}
-            onBatchExport={() => void batchExport()}
+            onRefresh={() => { void loadMetadata(); void loadFiles(); }}
+            onBatchExport={batchExport}
+            onExportFiles={exportArchive}
+            onMoveSelected={moveSelected}
             onChangeStorage={() => {}}
             onOpen={openFile}
             onRename={(file, nextName) => void renameWaveFile(file, nextName)}
-            onDelete={(file) => void deleteWaveFile(file)}
+            onDeleteFiles={deleteWaveFiles}
             onSaveMeta={saveFileMeta}
             onRetryBuild={(task) => void retryBuild(task)}
             onDismissBuild={(task) => dismissBuild(task)}
@@ -819,6 +864,7 @@ function AppWeb() {
           files={files().map((file) => ({ name: file.name, path: file.name }))}
         />
       </If>
+      <EditConflicts />
     </View>
   );
 }

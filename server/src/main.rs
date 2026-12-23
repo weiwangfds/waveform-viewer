@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::io::SeekFrom;
+use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1032,6 +1032,42 @@ async fn rename_file(
     Ok(Json(json!({ "ok": true, "name": new_name })))
 }
 
+/// Stage the ZIP on disk so the browser gets an error before download if any
+/// source is missing. The anonymous file is released on completion or disconnect.
+async fn export_files(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(names): Json<Vec<String>>,
+) -> Result<Response, ApiError> {
+    if headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin") {
+        return Err(ApiError::bad_request("same-origin download required"));
+    }
+    if names.is_empty() || names.iter().any(|name| {
+        sanitize_id(name).as_ref().ok() != Some(name)
+    }) {
+        return Err(ApiError::bad_request("invalid file selection"));
+    }
+    let permit = state.query_slots.clone().acquire_owned().await
+        .map_err(|_| ApiError::internal("query queue closed"))?;
+    let file = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut file = tempfile::tempfile().map_err(|e| ApiError::internal(e.to_string()))?;
+        waveform_viewer_native::archive::write(&mut file, &state.data_dir, &names, false)
+            .map_err(ApiError::bad_request)?;
+        file.rewind().map_err(|e| ApiError::internal(e.to_string()))?;
+        Ok::<_, ApiError>(file)
+    }).await.map_err(|e| ApiError::internal(e.to_string()))??;
+    let size = file.metadata().map_err(|e| ApiError::internal(e.to_string()))?.len();
+    let stream = tokio_util::io::ReaderStream::new(tokio::fs::File::from_std(file));
+    Response::builder()
+        .header("Content-Type", "application/zip")
+        .header("Content-Disposition", "attachment; filename=waveforms.zip")
+        .header("Content-Length", size)
+        .header("Cache-Control", "no-store")
+        .body(Body::from_stream(stream))
+        .map_err(|e| ApiError::internal(e.to_string()))
+}
+
 async fn delete_file(
     State(state): State<AppState>,
     AxumPath(raw_name): AxumPath<String>,
@@ -1397,6 +1433,7 @@ async fn main() {
         .route("/config", get(public_config))
         .route("/files", get(list_files))
         .route("/library", post(library_command))
+        .route("/exports/zip", post(export_files))
         .route("/files/upload", post(upload_file))
         .route("/files/{name}/progress", get(file_progress))
         .route("/files/{name}/open", post(open_file))

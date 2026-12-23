@@ -14,6 +14,8 @@ async fn blocking<R>(f: impl FnOnce() -> R) -> Result<R, String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod archive;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod catalog;
 pub mod wave;
 pub use wave::WaveFile;
@@ -88,6 +90,25 @@ impl WaveFiles {
         return blocking(move || {
             let command = serde_json::from_str(&request).map_err(|e| e.to_string())?;
             catalog::execute(std::path::Path::new(&root), command).map(|data| data.to_string())
+        }).await.map_err(|error| error.to_string())?;
+        #[cfg(target_arch = "wasm32")]
+        Err("Use the web library service".into())
+    }
+
+    /// Saves the selected files as a ZIP and returns the number of cache-only entries.
+    pub async fn export_archive(root: String, path: String, names: Vec<String>) -> Result<u32, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        return blocking(move || {
+            let dir = std::path::Path::new(&root);
+            std::fs::create_dir_all(dir.join("exports")).map_err(|e| e.to_string())?;
+            let file = std::fs::File::create_new(&path).map_err(|e| e.to_string())?;
+            match archive::write(file, dir, &names, true) {
+                Ok(count) => Ok(count as u32),
+                Err(error) => {
+                    let _ = std::fs::remove_file(&path);
+                    Err(error)
+                }
+            }
         }).await.map_err(|error| error.to_string())?;
         #[cfg(target_arch = "wasm32")]
         Err("Use the web library service".into())

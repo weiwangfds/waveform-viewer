@@ -1,8 +1,10 @@
-import { appInfo, computed, createMotion, Image, locale, motions, Scroll, signal, Text, token, View } from "nsh";
-import { Input, Link } from "nsh/base";
+import { appInfo, computed, createMotion, effect, Image, keymap, linkedSignal, locale, motions, Scroll, signal, Text, token, View, type InputRef, type ScrollRef } from "nsh";
+import { Dialog, Input, Link } from "nsh/base";
 import type { MenuItem } from "nsh/desktop";
 import appIcon from "../icon.svg";
 import { t } from "nsh/i18n";
+import { columns, fileLine, FileBadge, LibraryEmpty, MoveFileDialog, SortHeading, type FileSort } from "./LibraryControls";
+import { DeleteSelectionDialog, FileCheck, SelectionBar } from "./LibrarySelection";
 import { ThemeToggle } from "./appearance";
 import { LanguageToggle } from "./i18n";
 import { ContextMenuHost, openContextMenu } from "./ui/ContextMenu";
@@ -13,13 +15,12 @@ import {
   DEFAULT_FOLDER_ID,
   EMPTY_CATALOG,
   flattenFolderTree,
-  folderChildren,
   folderCounts,
-  folderDepth,
   folderOf,
   isInsideFolder,
   type CatalogState,
 } from "./libraryFolders";
+import { clampLibraryPage, libraryPageCount, libraryPageItems } from "./libraryPaging";
 
 export interface WaveformFile {
   name: string;
@@ -55,6 +56,7 @@ export interface BuildTask {
 
 function formatSize(bytes: number): string {
   if (!(bytes > 0)) return "0 B";
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -83,6 +85,9 @@ export function formatSpeed(bytesPerSecond: number): string {
 
 /** Case-insensitive search across the file name, its tags and its remark. */
 function matchesSearch(file: WaveformFile, query: string): boolean {
+  if (query.startsWith("#") && query.length > 1) {
+    return file.meta?.tags.some((tag) => tag.toLowerCase() === query.slice(1)) ?? false;
+  }
   if (file.name.toLowerCase().includes(query)) return true;
   const meta = file.meta;
   if (!meta) return false;
@@ -103,18 +108,20 @@ export interface WaveLibraryProps {
   builds: BuildTask[];
   onUpload: () => void;
   onRefresh: () => void;
-  onBatchExport?: () => void;
+  onBatchExport?: () => Promise<void>;
+  onExportFiles: (names: string[]) => Promise<void>;
+  onMoveSelected: (names: string[], folder: number) => Promise<boolean>;
   onChangeStorage: () => void;
   onOpen: (file: WaveformFile) => void;
   onRename: (file: WaveformFile, nextName: string) => void;
-  onDelete: (file: WaveformFile) => void;
+  onDeleteFiles: (names: string[]) => Promise<string[]>;
   onSaveMeta: (file: WaveformFile, next: WaveFileMeta) => void;
   onRetryBuild: (task: BuildTask) => void;
   onDismissBuild: (task: BuildTask) => void;
   onOpenSop?: () => void;
   /** Desktop download page URL; shown in the header when the host sets it (web deploys). */
   desktopDownloadUrl?: string;
-  /** OS file-manager drop landing on the upload card; the host imports the files. */
+  /** OS file-manager drop landing on the file pane; the host imports the files. */
   onDropFiles?: (event: { uris: string[]; files: { name: string; size: number; status: string; file: unknown }[] }) => void;
   /** Folder catalog and its mutations; absent callers keep the flat list. */
   catalog?: CatalogState;
@@ -174,14 +181,48 @@ export function WaveLibrary(props: WaveLibraryProps) {
   const editingMeta = signal<string | null>(null);
   const remarkDraft = signal("");
   const tagsDraft = signal("");
+  const movingFiles = signal<string[] | null>(null);
+  const deletingFiles = signal<string[] | null>(null);
+  const busyCount = signal(0);
   const confirmDelete = signal<string | null>(null);
   const searchDraft = signal("");
-  // Visual feedback while an OS file drag hovers over the upload card.
+  const filePage = signal<{ key: string; page: number }>({ key: "", page: 1 });
+  const folderPanel = props.onSelectFolder !== undefined;
+  const sort = signal<FileSort>({ key: "mtimeMs", ascending: false });
+  const width = signal(1200);
+  const narrow = computed(() => width() < 800);
+  const sidebarHidden = signal(false);
+  const narrowFoldersOpen = signal(false);
+  const foldersVisible = computed(() => folderPanel && (narrow() ? narrowFoldersOpen() : !sidebarHidden()));
+  const toggleSidebar = () => narrow() ? narrowFoldersOpen.update((v) => !v) : sidebarHidden.update((v) => !v);
+  const listWidth = signal(920);
+  const stackedToolbar = computed(() => listWidth() < 630);
+  const compact = computed(() => listWidth() < 720);
+  const tiny = computed(() => listWidth() < 490);
+  const searchFocused = signal(false);
+  let searchInput: InputRef | null = null;
+  let fileScroll: ScrollRef | null = null;
+  const closeEditors = () => {
+    editingName.set(null);
+    editingMeta.set(null);
+    confirmDelete.set(null);
+  };
+  const changeSearch = (value: string) => {
+    closeEditors();
+    clearSelection();
+    searchDraft.set(value);
+    filePage.set({ key: "", page: 1 });
+    fileScroll?.scrollTo({ y: 0, animated: false });
+  };
+  const browseFolder = (id: number) => {
+    changeSearch("");
+    narrowFoldersOpen.set(false);
+    props.onSelectFolder?.(id);
+  };
   const dropZoneActive = signal(false);
   // Folder tree state; the panel only renders when the host wires a catalog.
   // props are reactive getters read once per run: derive render values with
   // `computed` so catalog and selection changes flow into the tree.
-  const folderPanel = props.onSelectFolder !== undefined;
   const catalog = computed(() => props.catalog ?? EMPTY_CATALOG);
   const selectedFolder = computed(() => props.selectedFolderId ?? ALL_FILES_ID);
   const collapsedFolders = signal<Set<number>>(new Set());
@@ -189,6 +230,23 @@ export function WaveLibrary(props: WaveLibraryProps) {
   const folderDraft = signal("");
   const dragOverFolders = signal<Set<number>>(new Set());
   const confirmFolderDelete = signal<number | null>(null);
+  effect(() => keymap.bind("mod+f", () => {
+    narrowFoldersOpen.set(false);
+    searchInput?.focus();
+    searchInput?.setSelection(0, searchDraft().length);
+  }));
+  effect(() => keymap.bind("escape", () => {
+    if (busyCount()) return;
+    if (movingFiles()) movingFiles.set(null);
+    else if (deletingFiles()) deletingFiles.set(null);
+    else if (folderEditor() || confirmFolderDelete() !== null) {
+      folderEditor.set(null);
+      confirmFolderDelete.set(null);
+    } else if (editingName() || editingMeta() || confirmDelete()) closeEditors();
+    else if (narrowFoldersOpen()) narrowFoldersOpen.set(false);
+    else if (selectedFiles().length) clearSelection();
+    else if (searchDraft()) changeSearch("");
+  }, { when: "always" }));
   const toggleFolder = (id: number) => {
     collapsedFolders.update((prev) => {
       const next = new Set(prev);
@@ -203,7 +261,7 @@ export function WaveLibrary(props: WaveLibraryProps) {
     if (payload.kind === "file" && typeof (value as { name?: unknown }).name === "string") return true;
     if (payload.kind === "folder" && typeof (value as { id?: unknown }).id === "number") {
       const id = (value as { id: number }).id;
-      return id !== targetId && !isInsideFolder(catalog().folders, id, targetId);
+      return id !== targetId && !isInsideFolder(catalog().folders, targetId, id);
     }
     return false;
   };
@@ -230,8 +288,9 @@ export function WaveLibrary(props: WaveLibraryProps) {
   const submitFolderEditor = () => {
     const draft = folderDraft().trim();
     const editor = folderEditor();
-    folderEditor.set(null);
     if (!draft || !editor) return;
+    folderEditor.set(null);
+    if (editor.mode === "create" && collapsedFolders().has(editor.parent)) toggleFolder(editor.parent);
     if (editor.mode === "create") props.onCreateFolder?.(editor.parent, draft);
     else props.onRenameFolder?.(editor.id, draft);
   };
@@ -270,14 +329,20 @@ export function WaveLibrary(props: WaveLibraryProps) {
     }
     if (items.length) openContextMenu(items, at);
   };
+  const canMoveFile = computed(() => props.onMoveFile !== undefined && catalog().folders.length > 0);
+  const actionsWidth = computed(() => columns.actions + (canMoveFile() ? 34 : 0));
+  const startMove = (name: string) => {
+    closeEditors();
+    movingFiles.set([name]);
+  };
   const fileMenu = (item: WaveformFile, at: { x: number; y: number }) => {
     const meta = item.meta;
-    const currentFolder = folderOf(catalog(), item.name);
     const items: MenuItem[] = [
       { label: t("common.open"), onSelect: () => props.onOpen(item) },
       {
         label: t("library.renameShort"),
         onSelect: () => {
+          closeEditors();
           nameDraft.set(item.name);
           editingName.set(item.name);
         },
@@ -285,53 +350,134 @@ export function WaveLibrary(props: WaveLibraryProps) {
       {
         label: t("library.metaShort"),
         onSelect: () => {
+          closeEditors();
           remarkDraft.set(meta?.remark ?? "");
           tagsDraft.set((meta?.tags ?? []).join(", "));
           editingMeta.set(item.name);
         },
       },
     ];
-    if (props.onMoveFile !== undefined) {
-      const targets: { id: number; label: string }[] = [];
-      if (currentFolder !== DEFAULT_FOLDER_ID) targets.push({ id: DEFAULT_FOLDER_ID, label: t("library.folderDefault") });
-      for (const node of catalog().folders) {
-        if (node.id === currentFolder) continue;
-        const indent = "　".repeat(folderDepth(catalog().folders, node.id));
-        targets.push({ id: node.id, label: `${indent}${node.name}` });
-      }
-      if (targets.length) {
-        items.push({ type: "separator" });
-        for (const target of targets.slice(0, 14)) {
-          items.push({
-            label: `${t("library.moveTo")} ${target.label}`,
-            onSelect: () => props.onMoveFile?.(item.name, target.id),
-          });
-        }
-      }
+    if (canMoveFile()) {
+      items.push({ label: t("library.moveTo"), onSelect: () => startMove(item.name) });
     }
     items.push({ type: "separator" });
     items.push({
       label: t("library.deleteShort"),
-      onSelect: () => confirmDelete.set(item.name),
+      onSelect: () => { closeEditors(); confirmDelete.set(item.name); },
     });
     openContextMenu(items, at);
   };
   const searchQuery = () => searchDraft().trim().toLowerCase();
   const searching = () => searchQuery() !== "";
-  // Visible rows: searching sweeps every file in the library; otherwise the
-  // list shows everything under "All files" or one folder's members.
+  // Search covers all folders. Sort a fresh array before slicing into pages.
   const visibleFiles = computed(() => {
     const currentCatalog = catalog();
     const query = searchQuery();
-    if (query) {
-      return props.files.filter((file) => matchesSearch(file, query));
-    }
-    if (folderPanel && selectedFolder() !== ALL_FILES_ID) {
-      return props.files.filter((file) => folderOf(currentCatalog, file.name) === selectedFolder());
-    }
-    // Fresh array so folder badges refresh when assignments change in "All files".
-    return props.files.map((file) => file);
+    const selected = selectedFolder();
+    const filtered = props.files.filter((file) => query
+      ? matchesSearch(file, query)
+      : !folderPanel || selected === ALL_FILES_ID || folderOf(currentCatalog, file.name) === selected);
+    const { key, ascending } = sort();
+    return filtered.sort((a, b) => {
+      const diff = key === "name" ? a.name.localeCompare(b.name) : a[key] - b[key];
+      return (ascending ? diff : -diff) || a.name.localeCompare(b.name);
+    });
   });
+  const fileFilterKey = computed(() => `${searchQuery()}\u0001${selectedFolder()}`);
+  const filePageCount = computed(() => libraryPageCount(visibleFiles().length));
+  const currentFilePage = computed(() => {
+    const state = filePage();
+    const requested = state.key === fileFilterKey() ? state.page : 1;
+    return clampLibraryPage(requested, visibleFiles().length);
+  });
+  const pagedFiles = computed(() => libraryPageItems(visibleFiles(), currentFilePage()));
+  // The scope follows the folder and query, not the sort order or page.
+  const checked = linkedSignal(() => {
+    fileFilterKey();
+    return new Set<string>();
+  });
+  const selectedFiles = computed(() => visibleFiles().filter((file) => checked().has(file.name)));
+  const selectedNames = () => selectedFiles().map((file) => file.name);
+  const allSelected = computed(() => selectedFiles().length > 0 && selectedFiles().length === visibleFiles().length);
+  const pageSelected = computed(() => pagedFiles().every((file) => checked().has(file.name)));
+  let anchor: string | null = null;
+  const clearSelection = () => {
+    checked.set(new Set());
+    anchor = null;
+  };
+  const selectAll = () => {
+    closeEditors();
+    checked.set(new Set(visibleFiles().map((file) => file.name)));
+    anchor = null;
+  };
+  const togglePage = () => {
+    closeEditors();
+    const remove = pageSelected();
+    const next = new Set(checked());
+    for (const { name } of pagedFiles()) {
+      if (remove) next.delete(name);
+      else next.add(name);
+    }
+    checked.set(next);
+    anchor = null;
+  };
+  const toggleFile = (name: string, shift: boolean) => {
+    closeEditors();
+    const next = new Set(checked());
+    const list = visibleFiles();
+    const start = shift && anchor ? list.findIndex((file) => file.name === anchor) : -1;
+    const end = list.findIndex((file) => file.name === name);
+    if (start >= 0 && end >= 0) {
+      for (let i = Math.min(start, end); i <= Math.max(start, end); i++) next.add(list[i].name);
+    } else {
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      anchor = name;
+    }
+    checked.set(next);
+  };
+  effect(() => keymap.bind("mod+a", () => {
+    if (!busyCount() && !movingFiles() && !deletingFiles() && !narrowFoldersOpen() && visibleFiles().length) selectAll();
+  }, { when: "notEditing" }));
+
+  const runSelected = async (names: string[], operation: () => Promise<void>) => {
+    if (!names.length || busyCount() || props.batchExporting) return;
+    busyCount.set(names.length);
+    try {
+      await operation();
+    } finally {
+      busyCount.set(0);
+    }
+  };
+  const deleteSelection = () => {
+    const names = deletingFiles();
+    deletingFiles.set(null);
+    if (!names) return;
+    void runSelected(names, async () => {
+      const failed = await props.onDeleteFiles(names);
+      anchor = null;
+      checked.set(new Set(failed));
+    });
+  };
+  const moveSelection = (folder: number) => {
+    const names = movingFiles();
+    movingFiles.set(null);
+    if (!names) return;
+    void runSelected(names, async () => {
+      if (await props.onMoveSelected(names, folder)) clearSelection();
+    });
+  };
+  const goToFilePage = (page: number) => {
+    closeEditors();
+    fileScroll?.scrollTo({ y: 0, animated: false });
+    filePage.set({ key: fileFilterKey(), page: clampLibraryPage(page, visibleFiles().length) });
+  };
+  const changeSort = (next: FileSort) => {
+    sort.set(next);
+    goToFilePage(1);
+  };
+  const showLocation = computed(() => folderPanel && (searching() || selectedFolder() === ALL_FILES_ID));
+  const folderParents = computed(() => new Set(catalog().folders.map((node) => node.parent)));
   const folderRows = computed(() => flattenFolderTree(catalog().folders, collapsedFolders()));
   const fileCounts = computed(() => folderCounts(catalog(), props.files.map((file) => file.name)));
   const selectedFolderName = computed(() => {
@@ -341,16 +487,14 @@ export function WaveLibrary(props: WaveLibraryProps) {
     return catalog().folders.find((folder) => folder.id === selected)?.name ?? "";
   });
   // The folder uploads land in: the selected one, or the implicit default.
-  const uploadTargetName = computed(() => {
-    const selected = selectedFolder();
-    if (selected === ALL_FILES_ID) return t("library.folderDefault");
-    return catalog().folders.find((folder) => folder.id === selected)?.name ?? t("library.folderDefault");
-  });
+  const uploadTargetName = computed(() => selectedFolderName() || t("library.folderDefault"));
+  const listTitle = computed(() => searching() ? t("library.searchResults")
+    : selectedFolderName() || (folderPanel ? t("library.folderAll") : t("library.filesTitle")));
   const appVersion = appInfo().version;
   const versionLabel = appVersion ? `v${appVersion}` : "";
   return (
-    <View testID="home-screen" class="bg-background" style={{ ...motion.style, flex: 1 }}>
-      <View style={{ flex: 1, flexDirection: "column", padding: 16, gap: 12 }}>
+    <View testID="home-screen" onLayout={(e) => width.set(e.bounds.size.width)} class="bg-background" style={{ ...motion.style, flex: 1 }}>
+      <View style={{ flex: 1, flexDirection: "column", padding: narrow() ? 10 : 20, gap: 16 }}>
         <View
           style={{
             flexDirection: "row",
@@ -389,11 +533,11 @@ export function WaveLibrary(props: WaveLibraryProps) {
                 </If>
               </View>
               <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                {t("library.subtitle")}
+                {props.hideStorage ? t("browser.private") : t("library.subtitle")}
               </Text>
             </View>
           </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
             <If when={props.onOpenSop !== undefined}>
               <View
                 role="button"
@@ -450,183 +594,6 @@ export function WaveLibrary(props: WaveLibraryProps) {
           </View>
         </View>
 
-        <If when={!props.hideStorage}>
-          <View
-            class="bg-card border border-border"
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 11,
-              paddingLeft: 12,
-              paddingRight: 12,
-              paddingTop: 10,
-              paddingBottom: 10,
-              borderRadius: 12,
-            }}
-          >
-            <View
-              class="bg-accent border border-border"
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 9,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Text class="text-accent-foreground" style={{ fontSize: 9, fontWeight: "700" }}>
-                DIR
-              </Text>
-            </View>
-            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-              <Text class="text-muted-foreground" style={{ fontSize: 10, fontWeight: "600" }}>
-                {t("library.storageLocation")}
-              </Text>
-              <Text
-                testID="storage-dir-label"
-                class="text-foreground"
-                style={{ fontSize: 12, fontWeight: "500", color: token("foreground") }}
-              >
-                {props.storageDir}
-              </Text>
-            </View>
-            <View
-              role="button"
-              testID="change-storage"
-              accessibilityLabel={t("library.changeStorageLabel")}
-              onPress={props.onChangeStorage}
-              class="bg-secondary border border-border"
-              style={{ ...secondaryButton, cursor: "pointer" }}
-              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
-              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-            >
-              <Text class="text-secondary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                {t("library.changeLocation")}
-              </Text>
-            </View>
-          </View>
-        </If>
-
-        <View
-          testID="upload-drop-zone"
-          class={dropZoneActive() ? "bg-primary/10 border border-primary" : "bg-card border border-border"}
-          onFileDragEnter={() => dropZoneActive.set(true)}
-          onFileDragLeave={() => dropZoneActive.set(false)}
-          onFileDrop={(e) => {
-            dropZoneActive.set(false);
-            props.onDropFiles?.(e);
-          }}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 12,
-            padding: 12,
-            borderRadius: 12,
-            flexWrap: "wrap",
-            transitionProperty: "background-color, border-color",
-            transitionDuration: 120,
-            transitionTimingFunction: "ease-out",
-          }}
-        >
-          <View
-            class="bg-accent"
-            style={{
-              width: 42,
-              height: 42,
-              borderRadius: 11,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Text class="text-accent-foreground" style={{ fontSize: 22, fontWeight: "500", lineHeight: 22 }}>
-              +
-            </Text>
-          </View>
-          <View style={{ flex: 1, minWidth: 200, gap: 2 }}>
-            <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
-              {t("library.uploadTitle")}
-            </Text>
-            <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-              {t("library.uploadHint")}
-            </Text>
-            <Text testID="upload-drop-hint" class="text-muted-foreground" style={{ fontSize: 11 }}>
-              {t("library.dropHint")}
-            </Text>
-          </View>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text
-              testID="upload-target-hint"
-              class="text-muted-foreground"
-              style={{ fontSize: 11, fontVariant: ["tabular-nums"] }}
-            >
-              {t("library.uploadTarget", { folder: uploadTargetName() })}
-            </Text>
-            <View
-              role="button"
-              testID="upload-wave"
-              accessibilityLabel={t("library.uploadLabel")}
-              onPress={props.onUpload}
-              class="bg-primary"
-              style={{
-                ...primaryButton,
-                cursor: props.uploading ? "default" : "pointer",
-                opacity: props.uploading ? 0.6 : 1,
-              }}
-              hoverStyle={props.uploading ? undefined : { opacity: 0.9 }}
-              activeStyle={props.uploading ? undefined : { transform: "scale(0.97)" }}
-            >
-              <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                {props.uploading ? t("library.precomputing") : t("library.uploadLabel")}
-              </Text>
-            </View>
-            <If when={props.onBatchExport !== undefined}>
-              <View
-                role="button"
-                testID="batch-export"
-                accessibilityLabel={t("library.batchExport")}
-                tooltip={<Hint label={t("library.batchExportHint")} />}
-                accessibilityState={{ disabled: props.batchExporting || props.files.length === 0 }}
-                onPress={() => {
-                  if (!props.batchExporting && props.files.length > 0) props.onBatchExport?.();
-                }}
-                class="bg-secondary border border-border"
-                style={{
-                  ...secondaryButton,
-                  cursor: props.batchExporting || props.files.length === 0 ? "default" : "pointer",
-                  opacity: props.batchExporting || props.files.length === 0 ? 0.6 : 1,
-                }}
-                hoverStyle={
-                  props.batchExporting || props.files.length === 0
-                    ? undefined
-                    : { backgroundColor: "rgba(127,127,127,0.14)" }
-                }
-                activeStyle={
-                  props.batchExporting || props.files.length === 0
-                    ? undefined
-                    : { opacity: 0.72, transform: "scale(0.97)" }
-                }
-              >
-                <Text class="text-secondary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                  {props.batchExporting ? t("library.batchExporting") : t("library.batchExport")}
-                </Text>
-              </View>
-            </If>
-            <View
-              role="button"
-              testID="refresh-files"
-              accessibilityLabel={t("library.refreshLabel")}
-              tooltip={<Hint label={t("library.refreshLabel")} />}
-              onPress={props.onRefresh}
-              class="bg-secondary border border-border"
-              style={{ ...iconAction, minWidth: 0, borderWidth: 1 }}
-              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
-              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-            >
-              <Icon name="refresh" size={15} />
-            </View>
-          </View>
-        </View>
-
         {props.notice ? (
           <View
             class={
@@ -652,7 +619,7 @@ export function WaveLibrary(props: WaveLibraryProps) {
             <Text
               testID="home-notice"
               class={props.notice.kind === "error" ? "text-destructive" : "text-foreground"}
-              style={{ fontSize: 12, color: props.notice.kind === "error" ? token("destructive") : token("foreground") }}
+              style={{ flex: 1, minWidth: 0, fontSize: 12, color: props.notice.kind === "error" ? token("destructive") : token("foreground") }}
             >
               {props.notice.text}
             </Text>
@@ -673,33 +640,36 @@ export function WaveLibrary(props: WaveLibraryProps) {
             <View
               testID="library-folder-panel"
               style={{
-                width: 226,
+                display: foldersVisible() ? "flex" : "none",
+                width: narrow() ? "100%" : 238,
                 flexShrink: 0,
                 flexDirection: "column",
                 borderRightWidth: 1,
-                borderRightColor: "rgba(127,127,127,0.14)",
-                backgroundColor: "rgba(127,127,127,0.04)",
+                borderRightColor: token("border"),
+                backgroundColor: token("background"),
               }}
             >
               <View
                 style={{
                   flexDirection: "row",
                   alignItems: "center",
-                  justifyContent: "space-between",
-                  paddingLeft: 12,
-                  paddingRight: 8,
-                  paddingTop: 10,
-                  paddingBottom: 6,
+                  gap: 8, paddingLeft: 18, paddingRight: 12, height: 64,
                 }}
               >
-                <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "700" }}>
+                <Text class="text-muted-foreground" style={{ flex: 1, fontSize: 13, fontWeight: "600" }}>
                   {t("library.foldersTitle")}
                 </Text>
+                <If when={narrow()}>
+                  <View role="button" onPress={toggleSidebar} accessibilityLabel={t("library.hideFolders")}
+                    testID="folder-close" style={iconAction} hoverStyle={{ backgroundColor: "rgba(127,127,127,0.1)" }}>
+                    <Icon name="close" />
+                  </View>
+                </If>
                 <View
                   role="button"
                   testID="folder-new"
                   accessibilityLabel={t("library.folderNew")}
-                  tooltip={<Hint label={t("library.folderNew")} />}
+                  tooltip={<Hint label={selectedFolder() > DEFAULT_FOLDER_ID ? t("library.folderNewSub") : t("library.folderNew")} />}
                   onPress={() => {
                     folderDraft.set("");
                     folderEditor.set({
@@ -707,8 +677,8 @@ export function WaveLibrary(props: WaveLibraryProps) {
                       parent: selectedFolder() > DEFAULT_FOLDER_ID ? selectedFolder() : ALL_FILES_ID,
                     });
                   }}
-                  class="bg-secondary border border-border"
-                  style={iconAction}
+                  class="bg-card border border-border"
+                  style={{ ...iconAction, width: 30, height: 30 }}
                   hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
                   activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
                 >
@@ -716,34 +686,34 @@ export function WaveLibrary(props: WaveLibraryProps) {
                 </View>
               </View>
               <Scroll style={{ flex: 1 }}>
-                <View style={{ flexDirection: "column", padding: 6, gap: 2 }}>
+                <View style={{ flexDirection: "column", paddingLeft: 10, paddingRight: 10, gap: 4 }}>
                   <View
                     role="button"
                     testID="library-folder-all"
                     accessibilityLabel={t("library.folderAll")}
-                    onPress={() => props.onSelectFolder?.(ALL_FILES_ID)}
+                    accessibilityState={{ selected: !searching() && selectedFolder() === ALL_FILES_ID }}
+                    onPress={() => browseFolder(ALL_FILES_ID)}
                     onContextMenu={(e) => openFolderMenu(null, e.pagePosition)}
                     style={{
                       flexDirection: "row",
                       alignItems: "center",
                       gap: 7,
-                      paddingLeft: 8,
-                      paddingRight: 8,
-                      paddingTop: 6,
-                      paddingBottom: 6,
+                      paddingLeft: 12,
+                      paddingRight: 12,
+                      height: 38,
                       borderRadius: 8,
                       cursor: "pointer",
-                      backgroundColor: selectedFolder() === ALL_FILES_ID ? "rgba(59,130,246,0.12)" : undefined,
+                      backgroundColor: !searching() && selectedFolder() === ALL_FILES_ID ? token("accent") : undefined,
                     }}
                     hoverStyle={{ backgroundColor: "rgba(127,127,127,0.1)" }}
                     activeStyle={{ opacity: 0.78 }}
                   >
-                    <Icon name="folder" size={14} />
+                    <Icon name="grid" size={16} color={!searching() && selectedFolder() === ALL_FILES_ID ? "accent" : "muted"} />
                     <Text
-                      class="text-card-foreground"
+                      class={!searching() && selectedFolder() === ALL_FILES_ID ? "text-accent-foreground" : "text-card-foreground"}
                       style={{
-                        fontSize: 12,
-                        fontWeight: selectedFolder() === ALL_FILES_ID ? "600" : "500",
+                        fontSize: 13, numberOfLines: 1,
+                        fontWeight: !searching() && selectedFolder() === ALL_FILES_ID ? "600" : "500",
                         flex: 1,
                         minWidth: 0,
                       }}
@@ -758,7 +728,8 @@ export function WaveLibrary(props: WaveLibraryProps) {
                     role="button"
                     testID="library-folder-default"
                     accessibilityLabel={t("library.folderDefault")}
-                    onPress={() => props.onSelectFolder?.(DEFAULT_FOLDER_ID)}
+                    accessibilityState={{ selected: !searching() && selectedFolder() === DEFAULT_FOLDER_ID }}
+                    onPress={() => browseFolder(DEFAULT_FOLDER_ID)}
                     onDrop={dropIntoFolder(DEFAULT_FOLDER_ID)}
                     onDragEnter={() => markDragOver(DEFAULT_FOLDER_ID, true)}
                     onDragLeave={() => markDragOver(DEFAULT_FOLDER_ID, false)}
@@ -768,16 +739,15 @@ export function WaveLibrary(props: WaveLibraryProps) {
                       flexDirection: "row",
                       alignItems: "center",
                       gap: 7,
-                      paddingLeft: 8,
-                      paddingRight: 8,
-                      paddingTop: 6,
-                      paddingBottom: 6,
+                      paddingLeft: 12,
+                      paddingRight: 12,
+                      height: 38,
                       borderRadius: 8,
                       cursor: "pointer",
                       backgroundColor: dragOverFolders().has(DEFAULT_FOLDER_ID)
                         ? "rgba(59,130,246,0.16)"
-                        : selectedFolder() === DEFAULT_FOLDER_ID
-                          ? "rgba(59,130,246,0.12)"
+                        : !searching() && selectedFolder() === DEFAULT_FOLDER_ID
+                          ? token("accent")
                           : undefined,
                     }}
                     hoverStyle={{
@@ -787,12 +757,12 @@ export function WaveLibrary(props: WaveLibraryProps) {
                     }}
                     activeStyle={{ opacity: 0.78 }}
                   >
-                    <Icon name="folder" size={14} />
+                    <Icon name="folder" size={16} color={!searching() && selectedFolder() === DEFAULT_FOLDER_ID ? "accent" : "muted"} />
                     <Text
-                      class="text-card-foreground"
+                      class={!searching() && selectedFolder() === DEFAULT_FOLDER_ID ? "text-accent-foreground" : "text-card-foreground"}
                       style={{
-                        fontSize: 12,
-                        fontWeight: selectedFolder() === DEFAULT_FOLDER_ID ? "600" : "500",
+                        fontSize: 13, numberOfLines: 1,
+                        fontWeight: !searching() && selectedFolder() === DEFAULT_FOLDER_ID ? "600" : "500",
                         flex: 1,
                         minWidth: 0,
                       }}
@@ -807,17 +777,18 @@ export function WaveLibrary(props: WaveLibraryProps) {
                     {(row) => {
                       const node = row().node;
                       const depth = row().depth;
-                      const hasChildren = folderChildren(catalog().folders, node.id).length > 0;
-                      const collapsed = collapsedFolders().has(node.id);
-                      const selected = selectedFolder() === node.id;
-                      const dragOver = dragOverFolders().has(node.id);
+                      const hasChildren = () => folderParents().has(node.id);
+                      const collapsed = () => collapsedFolders().has(node.id);
+                      const selected = () => !searching() && selectedFolder() === node.id;
+                      const dragOver = () => dragOverFolders().has(node.id);
                       return (
                         <View style={{ flexDirection: "column", gap: 2 }}>
                           <View
                             role="button"
                             testID={`library-folder-${node.name}`}
                             accessibilityLabel={node.name}
-                            onPress={() => props.onSelectFolder?.(node.id)}
+                            accessibilityState={{ selected: !searching() && selectedFolder() === node.id }}
+                            onPress={() => browseFolder(node.id)}
                             dragValue={{ kind: "folder", id: node.id }}
                             canDrop={(value: unknown) => canAcceptDrop(value, node.id)}
                             onDragEnter={() => markDragOver(node.id, true)}
@@ -828,26 +799,25 @@ export function WaveLibrary(props: WaveLibraryProps) {
                               flexDirection: "row",
                               alignItems: "center",
                               gap: 5,
-                              paddingLeft: 4 + depth * 13,
-                              paddingRight: 8,
-                              paddingTop: 6,
-                              paddingBottom: 6,
+                              paddingLeft: 4 + Math.min(depth, 5) * 13,
+                              paddingRight: 6,
+                              height: 38,
                               borderRadius: 8,
                               cursor: "pointer",
-                              backgroundColor: dragOver
+                              backgroundColor: dragOver()
                                 ? "rgba(59,130,246,0.16)"
-                                : selected
-                                  ? "rgba(59,130,246,0.12)"
+                                : selected()
+                                  ? token("accent")
                                   : undefined,
                             }}
                             hoverStyle={{
-                              backgroundColor: dragOver
+                              backgroundColor: dragOver()
                                 ? "rgba(59,130,246,0.16)"
                                 : "rgba(127,127,127,0.1)",
                             }}
                             activeStyle={{ opacity: 0.78 }}
                           >
-                            <If when={hasChildren}>
+                            <If when={hasChildren()}>
                               <View
                                 role="button"
                                 testID={`folder-toggle-${node.name}`}
@@ -855,18 +825,18 @@ export function WaveLibrary(props: WaveLibraryProps) {
                                 onPress={() => toggleFolder(node.id)}
                                 style={{ width: 16, height: 16, alignItems: "center", justifyContent: "center", cursor: "pointer" }}
                               >
-                                <Icon name={collapsed ? "chevronRight" : "chevronDown"} size={12} color="muted" />
+                                <Icon name={collapsed() ? "chevronRight" : "chevronDown"} size={12} color="muted" />
                               </View>
                             </If>
-                            <If when={!hasChildren}>
+                            <If when={!hasChildren()}>
                               <View style={{ width: 16, height: 16 }} />
                             </If>
-                            <Icon name={selected && !collapsed ? "folderOpen" : "folder"} size={14} />
+                            <Icon name={selected() && !collapsed() ? "folderOpen" : "folder"} size={16} color={selected() ? "accent" : "muted"} />
                             <Text
-                              class="text-card-foreground"
+                              class={selected() ? "text-accent-foreground" : "text-card-foreground"}
                               style={{
-                                fontSize: 12,
-                                fontWeight: selected ? "600" : "500",
+                                fontSize: 13, numberOfLines: 1,
+                                fontWeight: selected() ? "600" : "500",
                                 flex: 1,
                                 minWidth: 0,
                               }}
@@ -876,6 +846,16 @@ export function WaveLibrary(props: WaveLibraryProps) {
                             <Text class="text-muted-foreground" style={{ fontSize: 11, fontVariant: ["tabular-nums"] }}>
                               {fileCounts().get(node.id) ?? 0}
                             </Text>
+                            <View
+                              role="button"
+                              testID={`folder-actions-${node.name}`}
+                              accessibilityLabel={t("library.folderActions", { name: node.name })}
+                              onPress={(e) => openFolderMenu(node, e.pagePosition)}
+                              style={iconAction}
+                              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.12)" }}
+                            >
+                              <Icon name="more" color="muted" />
+                            </View>
                           </View>
                           <If when={confirmFolderDelete() === node.id}>
                             <View
@@ -995,604 +975,629 @@ export function WaveLibrary(props: WaveLibraryProps) {
                   </View>
                 </View>
               </If>
-            </View>
-          ) : null}
-          <View style={{ flex: 1, minWidth: 0, flexDirection: "column" }}>
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingLeft: 14,
-              paddingRight: 14,
-              paddingTop: 11,
-              paddingBottom: 11,
-              borderBottomWidth: 1,
-              borderBottomColor: "rgba(127,127,127,0.14)",
-            }}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
-              <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
-                {t("library.filesTitle")}
-              </Text>
-              <If when={!searching() && selectedFolderName() !== ""}>
-                <Text
-                  testID="library-folder-breadcrumb"
-                  class="text-muted-foreground"
-                  style={{ fontSize: 12, fontWeight: "500" }}
-                >
-                  {selectedFolderName()}
-                </Text>
-              </If>
-              <View
-                class="bg-muted"
-                style={{
-                  paddingLeft: 7,
-                  paddingRight: 7,
-                  paddingTop: 2,
-                  paddingBottom: 2,
-                  borderRadius: 999,
-                }}
-              >
-                <Text class="text-muted-foreground" style={{ fontSize: 10, fontWeight: "600" }}>
-                  {visibleFiles().length}
-                </Text>
-              </View>
-            </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
-              <Icon name="search" size={13} color="muted" />
-              <Input
-                testID="library-search-input"
-                accessibilityLabel={t("library.searchPlaceholder")}
-                class="text-foreground border border-border bg-background"
-                value={searchDraft()}
-                maxLength={120}
-                placeholder={t("library.searchPlaceholder")}
-                onChange={(e) => searchDraft.set(e.value)}
-                style={{
-                  width: 190,
-                  height: 28,
-                  paddingLeft: 9,
-                  paddingRight: 9,
-                  fontSize: 12,
-                  borderRadius: 8,
-                }}
-              />
-              <If when={searching()}>
-                <View
-                  role="button"
-                  testID="library-search-clear"
-                  accessibilityLabel={t("library.searchClear")}
-                  tooltip={<Hint label={t("library.searchClear")} />}
-                  onPress={() => searchDraft.set("")}
-                  class="bg-secondary border border-border"
-                  style={{ ...iconAction, width: 24, height: 24 }}
-                  hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
-                  activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-                >
-                  <Icon name="close" size={12} color="muted" />
+              <If when={!props.hideStorage}>
+                <View style={{ padding: 16, borderTopWidth: 1, borderTopColor: token("border"), gap: 7 }}>
+                  <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+                    <Icon name="folderOpen" size={15} color="muted" />
+                    <Text class="text-muted-foreground" style={{ flex: 1, fontSize: 12, fontWeight: "600" }}>
+                      {t("library.storageLocation")}
+                    </Text>
+                    <View role="button" testID="change-storage" accessibilityLabel={t("library.changeStorageLabel")}
+                      onPress={props.onChangeStorage} style={{ cursor: "pointer", padding: 4 }} hoverStyle={{ opacity: 0.75 }}>
+                      <Text class="text-accent-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                        {t("library.changeLocation")}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text testID="storage-dir-label" class="text-foreground" tooltip={<Hint label={props.storageDir} />}
+                    style={{ fontSize: 12, numberOfLines: 2 }}>
+                    {props.storageDir}
+                  </Text>
                 </View>
               </If>
             </View>
-          </View>
-
-          {props.loading ? (
-            <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                {t("library.reading")}
-              </Text>
-            </View>
-          ) : props.error ? (
-            <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 6 }}>
+          ) : null}
+          <View
+            testID="upload-drop-zone"
+            onLayout={(e) => { if (e.bounds.size.width > 0) listWidth.set(e.bounds.size.width); }}
+            onFileDragEnter={() => dropZoneActive.set(true)}
+            onFileDragLeave={() => dropZoneActive.set(false)}
+            onFileDrop={(e) => {
+              dropZoneActive.set(false);
+              props.onDropFiles?.(e);
+            }}
+            style={{
+              display: narrow() && foldersVisible() ? "none" : "flex",
+              flex: 1, minWidth: 0, flexDirection: "column",
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center",
+                paddingLeft: 14, paddingRight: 16, paddingTop: 15, paddingBottom: stackedToolbar() ? 58 : 15,
+                borderBottomWidth: 1, borderBottomColor: token("border"),
+              }}
+            >
+              <View style={{ flexDirection: "row", flex: 1, minWidth: 144, alignItems: "center", gap: 8 }}>
+                <If when={folderPanel}>
+                  <View
+                    role="button"
+                    testID="toggle-folders"
+                    accessibilityLabel={foldersVisible() ? t("library.hideFolders") : t("library.showFolders")}
+                    tooltip={<Hint label={foldersVisible() ? t("library.hideFolders") : t("library.showFolders")} />}
+                    onPress={toggleSidebar}
+                    style={{ ...iconAction, width: 30, height: 32 }}
+                    hoverStyle={{ backgroundColor: "rgba(127,127,127,0.1)" }}
+                  >
+                    <Icon name="sidebar" size={18} color="muted" />
+                  </View>
+                </If>
+                <Text
+                  testID="library-folder-breadcrumb"
+                  tooltip={<Hint label={listTitle()} />}
+                  class="text-card-foreground"
+                  style={{ fontSize: 16, fontWeight: "700", numberOfLines: 1, flexShrink: 1, minWidth: 0 }}
+                >
+                  {listTitle()}
+                </Text>
+                <View class="bg-muted" style={{ borderRadius: 7, paddingLeft: 7, paddingRight: 7, paddingTop: 3, paddingBottom: 3 }}>
+                  <Text class="text-muted-foreground" style={{ fontWeight: "600", fontSize: 11, fontVariant: ["tabular-nums"] }}>
+                    {visibleFiles().length}
+                  </Text>
+                </View>
+              </View>
               <View
-                class="bg-destructive/10 border border-destructive/30"
+                class={searchFocused() ? "bg-card border border-primary" : "bg-background border border-border"}
                 style={{
-                  width: 42,
-                  height: 42,
-                  borderRadius: 12,
-                  alignItems: "center",
-                  justifyContent: "center",
+                  flexDirection: "row", alignItems: "center", gap: 6, height: 34,
+                  position: stackedToolbar() ? "absolute" : "relative",
+                  left: stackedToolbar() ? 14 : undefined, right: stackedToolbar() ? 16 : undefined,
+                  bottom: stackedToolbar() ? 13 : undefined,
+                  width: stackedToolbar() ? undefined : compact() ? 190 : listWidth() < 850 ? 220 : 270,
+                  paddingLeft: 10, paddingRight: 5, borderRadius: 9,
                 }}
               >
-                <Text class="text-destructive" style={{ fontSize: 18, fontWeight: "700" }}>
-                  !
-                </Text>
+                <Icon name="search" size={16} color="muted" />
+                <Input
+                  ref={(node) => { searchInput = node; }}
+                  testID="library-search-input"
+                  accessibilityLabel={t("library.searchPlaceholder")}
+                  class="text-foreground bg-transparent"
+                  value={searchDraft()}
+                  maxLength={120}
+                  autoCorrect={false}
+                  placeholder={t("library.searchPlaceholder")}
+                  onFocus={() => searchFocused.set(true)}
+                  onBlur={() => searchFocused.set(false)}
+                  onChange={(e) => changeSearch(e.value)}
+                  style={{ flex: 1, minWidth: 0, height: 30, fontSize: 12 }}
+                />
+                <If when={searchDraft().length > 0}>
+                  <View
+                    role="button"
+                    testID="library-search-clear"
+                    accessibilityLabel={t("library.searchClear")}
+                    tooltip={<Hint label={t("library.searchClear")} />}
+                    onPress={() => changeSearch("")}
+                    style={{ ...iconAction, width: 24, height: 24 }}
+                    hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                  >
+                    <Icon name="close" size={13} color="muted" />
+                  </View>
+                </If>
               </View>
-              <Text class="text-destructive" style={{ fontSize: 13, fontWeight: "600" }}>
-                {t("library.cannotRead")}
-              </Text>
-              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                {props.error}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View
+                  role="button" testID="refresh-files"
+                  accessibilityLabel={t("library.refreshLabel")}
+                  tooltip={<Hint label={t("library.refreshLabel")} />}
+                  onPress={props.onRefresh}
+                  style={{ ...iconAction, width: 32, height: 34 }}
+                  hoverStyle={{ backgroundColor: "rgba(127,127,127,0.12)" }}
+                  activeStyle={{ opacity: 0.7 }}
+                >
+                  <Icon name="refresh" size={17} color="muted" />
+                </View>
+                <If when={props.onBatchExport !== undefined && selectedFiles().length === 0}>
+                  <View
+                    role="button" testID="batch-export"
+                    accessibilityLabel={t("library.batchExport")}
+                    tooltip={<Hint label={t("library.batchExportHint")} />}
+                    accessibilityState={{ disabled: props.batchExporting || props.files.length === 0 }}
+                    onPress={() => {
+                      if (props.batchExporting || !props.files.length) return;
+                      void props.onBatchExport?.();
+                    }}
+                    class="bg-card border border-border"
+                    style={{
+                      ...secondaryButton, flexDirection: "row", gap: 6, height: 34, minWidth: 34,
+                      paddingLeft: compact() ? 8 : 12, paddingRight: compact() ? 8 : 12,
+                      cursor: props.batchExporting || props.files.length === 0 ? "default" : "pointer",
+                      opacity: props.batchExporting || props.files.length === 0 ? 0.5 : 1,
+                    }}
+                    hoverStyle={{ backgroundColor: "rgba(127,127,127,0.08)" }}
+                  >
+                    <Icon name="download" size={15} color="muted" />
+                    <If when={!compact()}>
+                      <Text class="text-secondary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                        {props.batchExporting ? t("library.batchExporting") : t("library.batchExport")}
+                      </Text>
+                    </If>
+                  </View>
+                </If>
+                <View
+                  role="button" testID="upload-wave"
+                  accessibilityLabel={t("library.uploadLabel")}
+                  accessibilityState={{ disabled: props.uploading }}
+                  tooltip={<Hint label={t("library.uploadTarget", { folder: uploadTargetName() })} />}
+                  onPress={() => { if (!props.uploading) props.onUpload(); }}
+                  class="bg-primary"
+                  style={{
+                    ...primaryButton, flexDirection: "row", gap: 6, height: 34,
+                    minWidth: 34, paddingLeft: tiny() ? 9 : 14, paddingRight: tiny() ? 9 : 14,
+                    cursor: props.uploading ? "default" : "pointer", opacity: props.uploading ? 0.6 : 1,
+                  }}
+                  hoverStyle={props.uploading ? undefined : { opacity: 0.9 }}
+                  activeStyle={props.uploading ? undefined : { transform: "scale(0.97)" }}
+                >
+                  <Icon name="upload" size={15} color="inverse" />
+                  <If when={!tiny()}>
+                    <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                      {props.uploading ? t("library.precomputing") : t("library.uploadLabel")}
+                    </Text>
+                  </If>
+                </View>
+              </View>
             </View>
-          ) : props.files.length === 0 ? (
-            <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 7 }}>
-              <Image src={appIcon} style={{ width: 64, height: 64, opacity: 0.4 }} />
-              <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
-                {t("library.empty")}
-              </Text>
-              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                {t("library.emptyHint")}
-              </Text>
-            </View>
-          ) : visibleFiles().length === 0 ? (
-            <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 7 }}>
-              <Icon name={searching() ? "search" : "folder"} size={40} color="muted" />
-              <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
-                {searching() ? t("library.searchEmpty") : t("library.folderEmpty")}
-              </Text>
-              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                {searching() ? t("library.searchEmptyHint") : t("library.folderEmptyHint")}
-              </Text>
-            </View>
-          ) : (
-            <Scroll style={{ flex: 1 }}>
-              <View style={{ flexDirection: "column", gap: 8, padding: 8 }}>
-                <Each of={props.builds} key={(task) => task.id}>
-                  {(build) => {
-                    const task = build();
-                    const percent =
-                      task.status === "error" ? 100 : Math.round(Math.max(0, Math.min(1, task.progress)) * 100);
-                    const statusText =
-                      task.status === "error"
-                        ? t("library.parseFailed", { error: task.error ?? t("library.unknownError") })
-                        : task.status === "queued"
-                          ? t("library.waiting")
-                          : task.status === "uploading"
-                            ? task.speed !== undefined && task.speed > 0
-                              ? t("library.uploadingSpeed", {
-                                  percent,
-                                  speed: formatSpeed(task.speed),
-                                })
-                              : t("library.uploading", { percent })
-                            : t("library.building", { percent });
-                    return (
-                      <View
-                        testID={`wave-building-${task.name}`}
-                        class="bg-background border border-border"
-                        style={{
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 12,
-                          paddingLeft: 12,
-                          paddingRight: 12,
-                          paddingTop: 10,
-                          paddingBottom: 10,
-                          borderRadius: 10,
-                          opacity: task.status === "error" ? 0.95 : 0.88,
-                        }}
-                      >
+            <If when={props.builds.length > 0}>
+              <Scroll style={{ maxHeight: visibleFiles().length ? 168 : "100%", flexShrink: 1 }}>
+                <View style={{ flexDirection: "column", gap: 8, padding: 10 }}>
+                  <Each of={props.builds} key={(task) => task.id}>
+                    {(build) => {
+                      const percent = () =>
+                        build().status === "error" ? 100 : Math.round(Math.max(0, Math.min(1, build().progress)) * 100);
+                      const statusText = () => {
+                        const task = build();
+                        return task.status === "error"
+                          ? t("library.parseFailed", { error: task.error ?? t("library.unknownError") })
+                          : task.status === "queued"
+                            ? t("library.waiting")
+                            : task.status === "uploading"
+                              ? task.speed !== undefined && task.speed > 0
+                                ? t("library.uploadingSpeed", {
+                                    percent: percent(),
+                                    speed: formatSpeed(task.speed),
+                                  })
+                                : t("library.uploading", { percent: percent() })
+                              : t("library.building", { percent: percent() });
+                      };
+                      return (
                         <View
-                          class="bg-accent border border-border"
+                          testID={`wave-building-${build().name}`}
+                          class="bg-background border border-border"
                           style={{
-                            width: 38,
-                            height: 38,
-                            borderRadius: 10,
+                            flexDirection: "row",
                             alignItems: "center",
-                            justifyContent: "center",
+                            gap: 12,
+                            paddingLeft: 12,
+                            paddingRight: 12,
+                            paddingTop: 10,
+                            paddingBottom: 10,
+                            borderRadius: 10,
+                            opacity: build().status === "error" ? 0.95 : 0.88,
                           }}
                         >
-                          <Text class="text-accent-foreground" style={{ fontSize: 9, fontWeight: "700" }}>
-                            CSV
-                          </Text>
-                        </View>
-                        <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                            <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600", color: token("card-foreground") }}>
-                              {task.name}
-                            </Text>
+                          <FileBadge name={build().name} />
+                          <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                              <Text class="text-card-foreground" style={{ fontSize: 13, flexShrink: 1, numberOfLines: 1, fontWeight: "600", color: token("card-foreground") }}>
+                                {build().name}
+                              </Text>
+                              <Text
+                                testID={`wave-building-percent-${build().name}`}
+                                class={build().status === "error" ? "text-destructive" : "text-primary"}
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: "700",
+                                  fontVariant: ["tabular-nums"],
+                                  color: build().status === "error" ? token("destructive") : token("primary"),
+                                }}
+                              >
+                                {build().status === "error"
+                                  ? t("library.failed")
+                                  : build().status === "queued"
+                                    ? t("library.queued")
+                                    : build().status === "uploading"
+                                      ? t("library.uploadingShort", { percent: percent() })
+                                      : `${percent()}%`}
+                              </Text>
+                            </View>
                             <Text
-                              testID={`wave-building-percent-${task.name}`}
-                              class={task.status === "error" ? "text-destructive" : "text-primary"}
+                              testID={`wave-building-status-${build().name}`}
+                              class={build().status === "error" ? "text-destructive" : "text-muted-foreground"}
                               style={{
                                 fontSize: 11,
-                                fontWeight: "700",
-                                fontVariant: ["tabular-nums"],
-                                color: task.status === "error" ? token("destructive") : token("primary"),
+                                color: build().status === "error" ? token("destructive") : token("muted-foreground"),
                               }}
                             >
-                              {task.status === "error"
-                                ? t("library.failed")
-                                : task.status === "queued"
-                                  ? t("library.queued")
-                                  : task.status === "uploading"
-                                    ? t("library.uploadingShort", { percent })
-                                    : `${percent}%`}
+                              {statusText()}
                             </Text>
-                          </View>
-                          <Text
-                            testID={`wave-building-status-${task.name}`}
-                            class={task.status === "error" ? "text-destructive" : "text-muted-foreground"}
-                            style={{
-                              fontSize: 11,
-                              color: task.status === "error" ? token("destructive") : token("muted-foreground"),
-                            }}
-                          >
-                            {statusText}
-                          </Text>
-                          {task.status === "error" ? null : (
-                            <View
-                              style={{
-                                height: 5,
-                                borderRadius: 3,
-                                backgroundColor: "rgba(127,127,127,0.16)",
-                                overflow: "hidden",
-                              }}
-                            >
+                            {build().status === "error" ? null : (
                               <View
                                 style={{
-                                  width: `${task.status === "queued" ? 0 : percent}%`,
                                   height: 5,
                                   borderRadius: 3,
-                                  backgroundColor: "#3b82f6",
-                                  transitionProperty: "width",
-                                  transitionDuration: 120,
-                                  transitionTimingFunction: "linear",
+                                  backgroundColor: "rgba(127,127,127,0.16)",
+                                  overflow: "hidden",
                                 }}
-                              />
-                            </View>
-                          )}
-                        </View>
-                        {task.status === "error" ? (
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                            <View
-                              role="button"
-                              testID={`wave-build-retry-${task.name}`}
-                              accessibilityLabel={t("library.retryBuild", { name: task.name })}
-                              onPress={() => props.onRetryBuild(task)}
-                              class="bg-secondary border border-border"
-                              style={{ ...smallButton, cursor: "pointer" }}
-                              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
-                              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-                            >
-                              <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
-                                {t("common.retry")}
-                              </Text>
-                            </View>
-                            <View
-                              role="button"
-                              testID={`wave-build-dismiss-${task.name}`}
-                              accessibilityLabel={t("library.removeFailed", { name: task.name })}
-                              onPress={() => props.onDismissBuild(task)}
-                              style={{ ...dangerButton, cursor: "pointer" }}
-                              hoverStyle={{ backgroundColor: "rgba(220,38,38,0.16)" }}
-                              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-                            >
-                              <Text class="text-destructive" style={{ fontSize: 11, fontWeight: "600" }}>
-                                {t("common.remove")}
-                              </Text>
-                            </View>
+                              >
+                                <View
+                                  style={{
+                                    width: `${build().status === "queued" ? 0 : percent()}%`,
+                                    height: 5,
+                                    borderRadius: 3,
+                                    backgroundColor: token("primary"),
+                                  }}
+                                />
+                              </View>
+                            )}
                           </View>
-                        ) : (
-                          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                            {t("library.buildingNotOpenable")}
-                          </Text>
-                        )}
-                      </View>
-                    );
-                  }}
-                </Each>
-                <Each
-                  of={visibleFiles()}
-                  key={(file) =>
-                    [
-                      file.path,
-                      folderOf(catalog(), file.name),
-                      file.size,
-                      file.meta?.remark ?? "",
-                      (file.meta?.tags ?? []).join("\u0001"),
-                      selectedFolder(),
-                      searching() ? "1" : "0",
-                    ].join("\u0002")
-                  }
-                >
-                  {(file) => {
-                    const item = file();
-                    const meta = item.meta;
-                    const tags = meta?.tags ?? [];
-                    const remark = meta?.remark ?? "";
-                    const fileFolderId = folderOf(catalog(), item.name);
-                    const fileFolderName =
-                      fileFolderId === DEFAULT_FOLDER_ID
-                        ? t("library.folderDefault")
-                        : (catalog().folders.find((folder) => folder.id === fileFolderId)?.name ?? "");
-                    const showFolderChip =
-                      folderPanel && fileFolderName !== "" && (searching() || selectedFolder() === ALL_FILES_ID);
-                    const closeEditors = () => {
-                      editingName.set(null);
-                      editingMeta.set(null);
-                      confirmDelete.set(null);
-                    };
-                    const submitRename = () => {
-                      const next = nameDraft().trim();
-                      if (next && next !== item.name) props.onRename(item, next);
-                      editingName.set(null);
-                    };
-                    const submitMeta = () => {
-                      props.onSaveMeta(item, {
-                        remark: remarkDraft().trim(),
-                        tags: parseTags(tagsDraft()),
-                      });
-                      editingMeta.set(null);
-                    };
-                    return (
-                      <View
-                        testID={`wave-file-card-${item.name}`}
-                        class="bg-background border border-border"
-                        dragValue={props.onMoveFile !== undefined ? { kind: "file", name: item.name } : undefined}
-                        onContextMenu={(e) => fileMenu(item, e.pagePosition)}
-                        style={{
-                          flexDirection: "column",
-                          gap: 8,
-                          paddingLeft: 12,
-                          paddingRight: 12,
-                          paddingTop: 10,
-                          paddingBottom: 10,
-                          borderRadius: 10,
-                        }}
-                      >
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                          <View
-                            testID={`wave-file-${item.name}`}
-                            role="button"
-                            accessibilityLabel={item.name}
-                            onPress={() => props.onOpen(item)}
-                            style={{
-                              flex: 1,
-                              minWidth: 0,
-                              flexDirection: "row",
-                              alignItems: "center",
-                              gap: 12,
-                              borderRadius: 8,
-                              cursor: "pointer",
-                              transitionProperty: "opacity, transform",
-                              transitionDuration: 150,
-                              transitionTimingFunction: "ease-out",
-                            }}
-                            hoverStyle={{ backgroundColor: "rgba(59,130,246,0.06)" }}
-                            activeStyle={{ opacity: 0.78, transform: "scale(0.995)" }}
-                          >
-                            <View
-                              class="bg-accent border border-border"
-                              style={{
-                                width: 38,
-                                height: 38,
-                                borderRadius: 10,
-                                alignItems: "center",
-                                justifyContent: "center",
-                              }}
-                            >
-                              <Text class="text-accent-foreground" style={{ fontSize: 9, fontWeight: "700" }}>
-                                CSV
-                              </Text>
-                            </View>
-                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                              <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600", color: token("card-foreground") }}>
-                                {item.name}
-                              </Text>
-                              <Text class="text-muted-foreground" style={{ fontSize: 11, color: token("muted-foreground") }}>
-                                {`${formatSize(item.size)}${item.mtimeMs > 0 ? ` · ${t("library.uploadedAt", { time: formatTime(item.mtimeMs) })}` : ""}`}
-                              </Text>
-                            </View>
-                            <Text class="text-primary" style={{ fontSize: 12, fontWeight: "600" }}>
-                              {t("common.open")}
-                            </Text>
-                          </View>
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              gap: 5,
-                              flexWrap: "wrap",
-                              justifyContent: "flex-end",
-                            }}
-                          >
-                            <If when={showFolderChip}>
+                          {build().status === "error" ? (
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
                               <View
                                 role="button"
-                                testID={`wave-file-folder-${item.name}`}
-                                accessibilityLabel={fileFolderName}
-                                tooltip={<Hint label={fileFolderName} />}
-                                onPress={() => {
-                                  searchDraft.set("");
-                                  props.onSelectFolder?.(fileFolderId);
-                                }}
+                                testID={`wave-build-retry-${build().name}`}
+                                accessibilityLabel={t("library.retryBuild", { name: build().name })}
+                                onPress={() => props.onRetryBuild(build())}
                                 class="bg-secondary border border-border"
-                                style={{
-                                  flexDirection: "row",
-                                  alignItems: "center",
-                                  gap: 4,
-                                  paddingLeft: 7,
-                                  paddingRight: 8,
-                                  paddingTop: 4,
-                                  paddingBottom: 4,
-                                  borderRadius: 999,
-                                  cursor: "pointer",
-                                }}
+                                style={{ ...smallButton, cursor: "pointer" }}
                                 hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
                                 activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
                               >
-                                <Icon name="folder" size={11} color="muted" />
-                                <Text class="text-secondary-foreground" style={{ fontSize: 10, fontWeight: "600" }}>
-                                  {fileFolderName}
+                                <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                                  {t("common.retry")}
+                                </Text>
+                              </View>
+                              <View
+                                role="button"
+                                testID={`wave-build-dismiss-${build().name}`}
+                                accessibilityLabel={t("library.removeFailed", { name: build().name })}
+                                onPress={() => props.onDismissBuild(build())}
+                                style={{ ...dangerButton, cursor: "pointer" }}
+                                hoverStyle={{ backgroundColor: "rgba(220,38,38,0.16)" }}
+                                activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                              >
+                                <Text class="text-destructive" style={{ fontSize: 11, fontWeight: "600" }}>
+                                  {t("common.remove")}
+                                </Text>
+                              </View>
+                            </View>
+                          ) : null}
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </Scroll>
+            </If>
+            {props.loading ? (
+              <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
+                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                  {t("library.reading")}
+                </Text>
+              </View>
+            ) : props.error ? (
+              <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 6 }}>
+                <View
+                  class="bg-destructive/10 border border-destructive/30"
+                  style={{
+                    width: 42,
+                    height: 42,
+                    borderRadius: 12,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Text class="text-destructive" style={{ fontSize: 18, fontWeight: "700" }}>
+                    !
+                  </Text>
+                </View>
+                <Text class="text-destructive" style={{ fontSize: 13, fontWeight: "600" }}>
+                  {t("library.cannotRead")}
+                </Text>
+                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                  {props.error}
+                </Text>
+                <View role="button" testID="library-retry" onPress={props.onRefresh}
+                  accessibilityLabel={t("common.retry")} class="bg-secondary border border-border" style={{ ...smallButton, cursor: "pointer" }}>
+                  <Text class="text-foreground" style={{ fontSize: 12 }}>{t("common.retry")}</Text>
+                </View>
+              </View>
+            ) : visibleFiles().length === 0 ? (
+              <If when={props.builds.length === 0} else={<View style={{ flex: 1 }} />}>
+                <LibraryEmpty searching={searching()} inFolder={selectedFolder() !== ALL_FILES_ID}
+                  uploading={props.uploading} onUpload={props.onUpload} onClear={() => changeSearch("")} />
+              </If>
+            ) : (
+              <View style={{ flex: 1, minHeight: 0 }}>
+                <If when={selectedFiles().length > 0}>
+                  <SelectionBar count={selectedFiles().length} total={visibleFiles().length}
+                    canMove={canMoveFile()} compact={listWidth() < 560} selectAll={selectAll} clear={clearSelection}
+                    move={() => movingFiles.set(selectedNames())} remove={() => deletingFiles.set(selectedNames())}
+                    exportFiles={() => {
+                      const names = selectedNames();
+                      void runSelected(names, () => props.onExportFiles(names));
+                    }} />
+                </If>
+                <View class="bg-background" style={{ ...fileLine, height: 38, borderBottomWidth: 1, borderBottomColor: token("border") }}>
+                  <FileCheck id="library-select-all"
+                    label={allSelected() ? t("library.clearSelection") : t("library.selectAll", { count: visibleFiles().length })}
+                    checked={allSelected() ? true : selectedFiles().length ? "mixed" : false}
+                    toggle={() => allSelected() ? clearSelection() : selectAll()} />
+                  <SortHeading field="name" label={t("library.fileName")} sort={sort()} onSort={changeSort} />
+                  <SortHeading field="size" label={t("library.fileSize")} width={compact() ? 64 : columns.size} sort={sort()} onSort={changeSort} />
+                  <SortHeading field="mtimeMs" label={t("library.fileTime")} width={compact() ? 98 : columns.time} sort={sort()} onSort={changeSort} />
+                  <If when={showLocation() && !compact()}>
+                    <Text class="text-muted-foreground" style={{ width: columns.folder, fontSize: 12, fontWeight: "600" }}>
+                      {t("library.foldersTitle")}
+                    </Text>
+                  </If>
+                  <If when={!compact()}>
+                    <Text class="text-muted-foreground" style={{ width: actionsWidth(), fontSize: 12, fontWeight: "600", textAlign: "center" }}>
+                      {t("library.actions")}
+                    </Text>
+                  </If>
+                </View>
+                <Scroll ref={(node) => { fileScroll = node; }} style={{ flex: 1 }}>
+                  <Each
+                    of={pagedFiles()}
+                    key={(file) =>
+                      [
+                        file.path,
+                        folderOf(catalog(), file.name),
+                        file.size,
+                        file.mtimeMs,
+                        file.meta?.remark ?? "",
+                        (file.meta?.tags ?? []).join("\u0001"),
+                        selectedFolder(),
+                        searching() ? "1" : "0",
+                      ].join("\u0002")
+                    }
+                  >
+                    {(file) => {
+                      const item = file();
+                      const meta = item.meta;
+                      const tags = meta?.tags ?? [];
+                      const remark = meta?.remark ?? "";
+                      const fileFolderId = folderOf(catalog(), item.name);
+                      const fileFolderName = () =>
+                        fileFolderId === DEFAULT_FOLDER_ID
+                          ? t("library.folderDefault")
+                          : (catalog().folders.find((folder) => folder.id === fileFolderId)?.name ?? "");
+                      const submitRename = () => {
+                        const next = nameDraft().trim();
+                        if (next && next !== item.name) props.onRename(item, next);
+                        editingName.set(null);
+                      };
+                      const submitMeta = () => {
+                        props.onSaveMeta(item, {
+                          remark: remarkDraft().trim(),
+                          tags: parseTags(tagsDraft()),
+                        });
+                        editingMeta.set(null);
+                      };
+                      return (
+                        <View
+                          testID={`wave-file-card-${item.name}`}
+                          class={checked().has(item.name) ? "bg-accent" : "bg-card"}
+                          dragValue={props.onMoveFile !== undefined ? { kind: "file", name: item.name } : undefined}
+                          onContextMenu={(e) => fileMenu(item, e.pagePosition)}
+                          style={{
+                            flexDirection: "column", gap: 8, paddingTop: 11, paddingBottom: 11,
+                            paddingLeft: fileLine.paddingLeft, paddingRight: fileLine.paddingRight,
+                            borderBottomWidth: 1, borderBottomColor: token("border"),
+                          }}
+                          hoverStyle={{ backgroundColor: checked().has(item.name) ? token("accent") : token("background") }}
+                        >
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: fileLine.gap }}>
+                            <FileCheck id={`wave-select-${item.name}`} label={t("library.selectFile", { name: item.name })}
+                              checked={checked().has(item.name)} toggle={(shift) => toggleFile(item.name, shift)} />
+                            <View
+                              testID={`wave-file-${item.name}`}
+                              role="button"
+                              accessibilityLabel={item.name}
+                              tooltip={<Hint label={`${t("common.open")}  ${item.name}`} />}
+                              onPress={(e) => {
+                                if (e.modifiers.platform || e.modifiers.control || e.modifiers.shift || selectedFiles().length) {
+                                  toggleFile(item.name, e.modifiers.shift);
+                                } else props.onOpen(item);
+                              }}
+                              style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12, cursor: "pointer" }}
+                              activeStyle={{ opacity: 0.72 }}
+                            >
+                              <FileBadge name={item.name} />
+                              <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+                                <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600", numberOfLines: 1 }}>
+                                  {item.name}
+                                </Text>
+                                <If when={tiny() && showLocation()}>
+                                  <View role="button" testID={`wave-file-folder-${item.name}`}
+                                    accessibilityLabel={fileFolderName()} onPress={() => browseFolder(fileFolderId)}
+                                    style={{ flexDirection: "row", gap: 4, alignItems: "center", cursor: "pointer" }}>
+                                    <Icon name="folder" size={12} color="muted" />
+                                    <Text class="text-muted-foreground" style={{ fontSize: 11, numberOfLines: 1, flex: 1 }}>
+                                      {fileFolderName()}
+                                    </Text>
+                                  </View>
+                                </If>
+                                <If when={compact()}>
+                                  <Text class="text-muted-foreground" style={{ fontSize: 11, numberOfLines: 1 }}>
+                                    {`${formatSize(item.size)}${item.mtimeMs > 0 ? "  ·  " + formatTime(item.mtimeMs) : ""}`}
+                                  </Text>
+                                </If>
+                              </View>
+                            </View>
+                            <If when={!compact()}>
+                              <Text class="text-muted-foreground" style={{ width: columns.size, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+                                {formatSize(item.size)}
+                              </Text>
+                              <Text class="text-muted-foreground" style={{ width: columns.time, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+                                {formatTime(item.mtimeMs) || "—"}
+                              </Text>
+                            </If>
+                            <If when={showLocation() && !tiny()}>
+                              <View
+                                role="button"
+                                testID={`wave-file-folder-${item.name}`}
+                                accessibilityLabel={fileFolderName()}
+                                tooltip={<Hint label={fileFolderName()} />}
+                                onPress={() => browseFolder(fileFolderId)}
+                                style={{
+                                  width: columns.folder, flexDirection: "row", alignItems: "center", gap: 6,
+                                  height: 30, borderRadius: 6, cursor: "pointer",
+                                }}
+                                hoverStyle={{ backgroundColor: "rgba(127,127,127,0.1)" }}
+                              >
+                                <Icon name="folder" size={14} color="muted" />
+                                <Text class="text-muted-foreground" style={{ flex: 1, minWidth: 0, fontSize: 12, numberOfLines: 1 }}>
+                                  {fileFolderName()}
                                 </Text>
                               </View>
                             </If>
-                            <View
-                              role="button"
-                              testID={`wave-rename-${item.name}`}
-                              accessibilityLabel={t("library.rename", { name: item.name })}
-                              tooltip={<Hint label={t("library.renameShort")} />}
-                              onPress={() => {
-                                closeEditors();
-                                nameDraft.set(item.name);
-                                editingName.set(item.name);
-                              }}
-                              class="bg-secondary border border-border"
-                              style={iconAction}
-                              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
-                              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-                            >
-                              <Icon name="rename" size={14} />
-                            </View>
-                            <View
-                              role="button"
-                              testID={`wave-meta-${item.name}`}
-                              accessibilityLabel={t("library.metaLabel", { name: item.name })}
-                              tooltip={<Hint label={t("library.metaShort")} />}
-                              onPress={() => {
-                                closeEditors();
-                                remarkDraft.set(remark);
-                                tagsDraft.set(tags.join(", "));
-                                editingMeta.set(item.name);
-                              }}
-                              class="bg-secondary border border-border"
-                              style={iconAction}
-                              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
-                              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-                            >
-                              <Icon name="tag" size={14} />
-                            </View>
-                            <View
-                              role="button"
-                              testID={`wave-delete-${item.name}`}
-                              accessibilityLabel={t("library.deleteLabel", { name: item.name })}
-                              tooltip={<Hint label={t("library.deleteShort")} />}
-                              onPress={() => {
-                                closeEditors();
-                                confirmDelete.set(item.name);
-                              }}
-                              style={{ ...iconAction, ...dangerButton, width: 28, height: 26, paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0, minWidth: 0 }}
-                              hoverStyle={{ backgroundColor: "rgba(220,38,38,0.16)" }}
-                              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-                            >
-                              <Icon name="trash" size={14} color="foreground" />
-                            </View>
-                          </View>
-                        </View>
-
-                        {tags.length > 0 || remark ? (
-                          <View style={{ flexDirection: "column", gap: 4, paddingLeft: 50 }}>
-                            {tags.length > 0 ? (
-                              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
-                                <Each of={tags} key={(tag) => tag}>
-                                  {(tag) => (
-                                    <View
-                                      class="bg-accent border border-border"
-                                      style={{
-                                        paddingLeft: 7,
-                                        paddingRight: 7,
-                                        paddingTop: 1,
-                                        paddingBottom: 1,
-                                        borderRadius: 999,
-                                      }}
-                                    >
-                                      <Text class="text-accent-foreground" style={{ fontSize: 10, fontWeight: "600", color: token("accent-foreground") }}>
-                                        {`#${tag()}`}
-                                      </Text>
-                                    </View>
-                                  )}
-                                </Each>
+                            <If when={tiny()} else={
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, width: actionsWidth() }}>
+                                <View
+                                  role="button"
+                                  testID={`wave-rename-${item.name}`}
+                                  accessibilityLabel={t("library.rename", { name: item.name })}
+                                  tooltip={<Hint label={t("library.renameShort")} />}
+                                  onPress={() => {
+                                    closeEditors();
+                                    nameDraft.set(item.name);
+                                    editingName.set(item.name);
+                                  }}
+                                  style={{ ...iconAction, width: 30, height: 30 }}
+                                  hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                                  activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                                >
+                                  <Icon name="rename" size={16} color="muted" />
+                                </View>
+                                <View
+                                  role="button"
+                                  testID={`wave-meta-${item.name}`}
+                                  accessibilityLabel={t("library.metaLabel", { name: item.name })}
+                                  tooltip={<Hint label={t("library.metaShort")} />}
+                                  onPress={() => {
+                                    closeEditors();
+                                    remarkDraft.set(remark);
+                                    tagsDraft.set(tags.join(", "));
+                                    editingMeta.set(item.name);
+                                  }}
+                                  style={{ ...iconAction, width: 30, height: 30 }}
+                                  hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                                  activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                                >
+                                  <Icon name="tag" size={16} color="muted" />
+                                </View>
+                                <If when={canMoveFile()}>
+                                  <View role="button" testID={`wave-move-${item.name}`}
+                                    accessibilityLabel={t("library.moveFile", { name: item.name })}
+                                    tooltip={<Hint label={t("library.moveTo")} />}
+                                    onPress={() => startMove(item.name)}
+                                    style={{ ...iconAction, width: 30, height: 30 }}
+                                    hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}>
+                                    <Icon name="folderOpen" size={16} color="muted" />
+                                  </View>
+                                </If>
+                                <View
+                                  role="button"
+                                  testID={`wave-delete-${item.name}`}
+                                  accessibilityLabel={t("library.deleteLabel", { name: item.name })}
+                                  tooltip={<Hint label={t("library.deleteShort")} />}
+                                  onPress={() => {
+                                    closeEditors();
+                                    confirmDelete.set(item.name);
+                                  }}
+                                  style={{ ...iconAction, width: 30, height: 30 }}
+                                  hoverStyle={{ backgroundColor: "rgba(220,38,38,0.16)" }}
+                                  activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                                >
+                                  <Icon name="trash" size={16} color="muted" />
+                                </View>
                               </View>
-                            ) : null}
-                            {remark ? (
-                              <Text class="text-muted-foreground" style={{ fontSize: 11, color: token("muted-foreground") }}>
-                                {t("library.remarkPrefix", { remark })}
-                              </Text>
-                            ) : null}
+                            }>
+                              <View role="button" testID={`wave-actions-${item.name}`}
+                                accessibilityLabel={t("library.fileActions", { name: item.name })}
+                                onPress={(e) => fileMenu(item, e.pagePosition)}
+                                style={{ ...iconAction, width: 36, height: 36 }}
+                                hoverStyle={{ backgroundColor: token("muted") }}>
+                                <Icon name="more" color="muted" size={18} />
+                              </View>
+                            </If>
                           </View>
-                        ) : null}
 
-                        <If when={editingName() === item.name}>
-                          <View
-                            testID={`wave-rename-editor-${item.name}`}
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              gap: 8,
-                              paddingTop: 8,
-                              borderTopWidth: 1,
-                              borderTopColor: "rgba(127,127,127,0.14)",
-                            }}
-                          >
-                            <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
-                              {t("library.newFileName")}
-                            </Text>
-                            <Input
-                              testID={`wave-rename-input-${item.name}`}
-                              class="text-foreground border border-border bg-background"
-                              value={nameDraft()}
-                              autoFocus
-                              selectTextOnFocus
-                              maxLength={120}
-                              onChange={(e) => nameDraft.set(e.value)}
-                              onSubmit={submitRename}
-                              style={{
-                                flex: 1,
-                                height: 30,
-                                paddingLeft: 9,
-                                paddingRight: 9,
-                                fontSize: 12,
-                                borderRadius: 7,
-                              }}
-                            />
-                            <View
-                              role="button"
-                              testID={`wave-rename-save-${item.name}`}
-                              accessibilityLabel={t("library.saveFileName")}
-                              onPress={submitRename}
-                              class="bg-primary"
-                              style={{
-                                ...smallButton,
-                                borderWidth: 0,
-                                cursor: "pointer",
-                              }}
-                              hoverStyle={{ opacity: 0.88 }}
-                              activeStyle={{ transform: "scale(0.97)" }}
-                            >
-                              <Text class="text-primary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
-                                {t("common.save")}
-                              </Text>
+                          {tags.length > 0 || remark ? (
+                            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, paddingLeft: 86 }}>
+                              {tags.length > 0 ? (
+                                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+                                  <Each of={tags} key={(tag) => tag}>
+                                    {(tag) => (
+                                      <View
+                                        role="button"
+                                        testID={`wave-tag-${item.name}-${tag()}`}
+                                        accessibilityLabel={`#${tag()}`}
+                                        onPress={() => changeSearch(`#${tag()}`)}
+                                        class="bg-accent"
+                                        hoverStyle={{ opacity: 0.75 }}
+                                        style={{
+                                          cursor: "pointer",
+                                          paddingLeft: 7,
+                                          paddingRight: 7,
+                                          paddingTop: 1,
+                                          paddingBottom: 1,
+                                          borderRadius: 999,
+                                        }}
+                                      >
+                                        <Text class="text-accent-foreground" style={{ fontSize: 10, fontWeight: "600", color: token("accent-foreground") }}>
+                                          {`#${tag()}`}
+                                        </Text>
+                                      </View>
+                                    )}
+                                  </Each>
+                                </View>
+                              ) : null}
+                              {remark ? (
+                                <Text class="text-muted-foreground" style={{ fontSize: 11, color: token("muted-foreground") }}>
+                                  {t("library.remarkPrefix", { remark })}
+                                </Text>
+                              ) : null}
                             </View>
-                            <View
-                              role="button"
-                              testID={`wave-rename-cancel-${item.name}`}
-                              accessibilityLabel={t("library.cancelRename")}
-                              onPress={() => editingName.set(null)}
-                              class="bg-secondary border border-border"
-                              style={{ ...smallButton, cursor: "pointer" }}
-                              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
-                              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-                            >
-                              <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
-                                {t("common.cancel")}
-                              </Text>
-                            </View>
-                          </View>
-                        </If>
+                          ) : null}
 
-                        <If when={editingMeta() === item.name}>
-                          <View
-                            testID={`wave-meta-editor-${item.name}`}
-                            style={{
-                              flexDirection: "column",
-                              gap: 7,
-                              paddingTop: 8,
-                              borderTopWidth: 1,
-                              borderTopColor: "rgba(127,127,127,0.14)",
-                            }}
-                          >
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                              <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "600", width: 52 }}>
-                                {t("common.tags")}
+                          <If when={editingName() === item.name}>
+                            <View
+                              testID={`wave-rename-editor-${item.name}`}
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                gap: 8,
+                                paddingTop: 8,
+                                borderTopWidth: 1,
+                                borderTopColor: "rgba(127,127,127,0.14)",
+                              }}
+                            >
+                              <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                                {t("library.newFileName")}
                               </Text>
                               <Input
-                                testID={`wave-tags-input-${item.name}`}
+                                testID={`wave-rename-input-${item.name}`}
                                 class="text-foreground border border-border bg-background"
-                                value={tagsDraft()}
-                                placeholder={t("library.tagsPlaceholder")}
-                                onChange={(e) => tagsDraft.set(e.value)}
-                                onSubmit={submitMeta}
+                                value={nameDraft()}
+                                autoFocus
+                                selectTextOnFocus
+                                maxLength={120}
+                                onChange={(e) => nameDraft.set(e.value)}
+                                onSubmit={submitRename}
                                 style={{
                                   flex: 1,
                                   height: 30,
@@ -1602,35 +1607,11 @@ export function WaveLibrary(props: WaveLibraryProps) {
                                   borderRadius: 7,
                                 }}
                               />
-                            </View>
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                              <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "600", width: 52 }}>
-                                {t("common.remark")}
-                              </Text>
-                              <Input
-                                testID={`wave-remark-input-${item.name}`}
-                                class="text-foreground border border-border bg-background"
-                                value={remarkDraft()}
-                                placeholder={t("library.remarkPlaceholder")}
-                                maxLength={300}
-                                onChange={(e) => remarkDraft.set(e.value)}
-                                onSubmit={submitMeta}
-                                style={{
-                                  flex: 1,
-                                  height: 30,
-                                  paddingLeft: 9,
-                                  paddingRight: 9,
-                                  fontSize: 12,
-                                  borderRadius: 7,
-                                }}
-                              />
-                            </View>
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                               <View
                                 role="button"
-                                testID={`wave-meta-save-${item.name}`}
-                                accessibilityLabel={t("library.saveMetaLabel")}
-                                onPress={submitMeta}
+                                testID={`wave-rename-save-${item.name}`}
+                                accessibilityLabel={t("library.saveFileName")}
+                                onPress={submitRename}
                                 class="bg-primary"
                                 style={{
                                   ...smallButton,
@@ -1641,14 +1622,14 @@ export function WaveLibrary(props: WaveLibraryProps) {
                                 activeStyle={{ transform: "scale(0.97)" }}
                               >
                                 <Text class="text-primary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
-                                  {t("library.saveMetaButton")}
+                                  {t("common.save")}
                                 </Text>
                               </View>
                               <View
                                 role="button"
-                                testID={`wave-meta-cancel-${item.name}`}
-                                accessibilityLabel={t("library.cancelMeta")}
-                                onPress={() => editingMeta.set(null)}
+                                testID={`wave-rename-cancel-${item.name}`}
+                                accessibilityLabel={t("library.cancelRename")}
+                                onPress={() => editingName.set(null)}
                                 class="bg-secondary border border-border"
                                 style={{ ...smallButton, cursor: "pointer" }}
                                 hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
@@ -1659,73 +1640,286 @@ export function WaveLibrary(props: WaveLibraryProps) {
                                 </Text>
                               </View>
                             </View>
-                          </View>
-                        </If>
+                          </If>
 
-                        <If when={confirmDelete() === item.name}>
-                          <View
-                            testID={`wave-delete-confirm-${item.name}`}
-                            class="border border-destructive/30 bg-destructive/10"
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: 10,
-                              paddingLeft: 10,
-                              paddingRight: 10,
-                              paddingTop: 7,
-                              paddingBottom: 7,
-                              borderRadius: 8,
-                            }}
-                          >
-                            <Text class="text-destructive" style={{ fontSize: 11, fontWeight: "600" }}>
-                              {t("library.confirmDelete", { name: item.name })}
-                            </Text>
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                              <View
-                                role="button"
-                                testID={`wave-delete-confirm-button-${item.name}`}
-                                accessibilityLabel={t("library.confirmDeleteLabel")}
-                                onPress={() => {
-                                  props.onDelete(item);
-                                  confirmDelete.set(null);
-                                }}
-                                class="bg-destructive"
-                                style={{ ...smallButton, borderWidth: 0, cursor: "pointer" }}
-                                hoverStyle={{ opacity: 0.88 }}
-                                activeStyle={{ transform: "scale(0.97)" }}
-                              >
-                                <Text class="text-primary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
-                                  {t("library.confirmDeleteButton")}
+                          <If when={editingMeta() === item.name}>
+                            <View
+                              testID={`wave-meta-editor-${item.name}`}
+                              style={{
+                                flexDirection: "column",
+                                gap: 7,
+                                paddingTop: 8,
+                                borderTopWidth: 1,
+                                borderTopColor: "rgba(127,127,127,0.14)",
+                              }}
+                            >
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                                <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "600", width: 52 }}>
+                                  {t("common.tags")}
                                 </Text>
+                                <Input
+                                  testID={`wave-tags-input-${item.name}`}
+                                  class="text-foreground border border-border bg-background"
+                                  value={tagsDraft()}
+                                  placeholder={t("library.tagsPlaceholder")}
+                                  onChange={(e) => tagsDraft.set(e.value)}
+                                  onSubmit={submitMeta}
+                                  style={{
+                                    flex: 1,
+                                    height: 30,
+                                    paddingLeft: 9,
+                                    paddingRight: 9,
+                                    fontSize: 12,
+                                    borderRadius: 7,
+                                  }}
+                                />
                               </View>
-                              <View
-                                role="button"
-                                testID={`wave-delete-cancel-${item.name}`}
-                                accessibilityLabel={t("library.cancelDeleteLabel")}
-                                onPress={() => confirmDelete.set(null)}
-                                class="bg-secondary border border-border"
-                                style={{ ...smallButton, cursor: "pointer" }}
-                                hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
-                                activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-                              >
-                                <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
-                                  {t("common.cancel")}
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                                <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "600", width: 52 }}>
+                                  {t("common.remark")}
                                 </Text>
+                                <Input
+                                  testID={`wave-remark-input-${item.name}`}
+                                  class="text-foreground border border-border bg-background"
+                                  value={remarkDraft()}
+                                  placeholder={t("library.remarkPlaceholder")}
+                                  maxLength={300}
+                                  onChange={(e) => remarkDraft.set(e.value)}
+                                  onSubmit={submitMeta}
+                                  style={{
+                                    flex: 1,
+                                    height: 30,
+                                    paddingLeft: 9,
+                                    paddingRight: 9,
+                                    fontSize: 12,
+                                    borderRadius: 7,
+                                  }}
+                                />
+                              </View>
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                                <View
+                                  role="button"
+                                  testID={`wave-meta-save-${item.name}`}
+                                  accessibilityLabel={t("library.saveMetaLabel")}
+                                  onPress={submitMeta}
+                                  class="bg-primary"
+                                  style={{
+                                    ...smallButton,
+                                    borderWidth: 0,
+                                    cursor: "pointer",
+                                  }}
+                                  hoverStyle={{ opacity: 0.88 }}
+                                  activeStyle={{ transform: "scale(0.97)" }}
+                                >
+                                  <Text class="text-primary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                                    {t("library.saveMetaButton")}
+                                  </Text>
+                                </View>
+                                <View
+                                  role="button"
+                                  testID={`wave-meta-cancel-${item.name}`}
+                                  accessibilityLabel={t("library.cancelMeta")}
+                                  onPress={() => editingMeta.set(null)}
+                                  class="bg-secondary border border-border"
+                                  style={{ ...smallButton, cursor: "pointer" }}
+                                  hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                                  activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                                >
+                                  <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                                    {t("common.cancel")}
+                                  </Text>
+                                </View>
                               </View>
                             </View>
-                          </View>
-                        </If>
-                      </View>
-                    );
-                  }}
-                </Each>
+                          </If>
+
+                          <If when={confirmDelete() === item.name}>
+                            <View
+                              testID={`wave-delete-confirm-${item.name}`}
+                              class="border border-destructive/30 bg-destructive/10"
+                              style={{
+                                flexDirection: "row",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 10,
+                                paddingLeft: 10,
+                                paddingRight: 10,
+                                paddingTop: 7,
+                                paddingBottom: 7,
+                                borderRadius: 8,
+                              }}
+                            >
+                              <Text class="text-destructive" style={{ fontSize: 11, fontWeight: "600", flex: 1, minWidth: 0 }}>
+                                {props.hideStorage ? t("library.confirmDeleteWeb", { name: item.name }) : t("library.confirmDelete", { name: item.name })}
+                              </Text>
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                <View
+                                  role="button"
+                                  testID={`wave-delete-confirm-button-${item.name}`}
+                                  accessibilityLabel={t("library.confirmDeleteLabel")}
+                                  onPress={() => {
+                                    void runSelected([item.name], async () => {
+                                      const failed = await props.onDeleteFiles([item.name]);
+                                      if (!failed.length) {
+                                        const next = new Set(checked());
+                                        next.delete(item.name);
+                                        checked.set(next);
+                                      }
+                                    });
+                                    confirmDelete.set(null);
+                                  }}
+                                  class="bg-destructive"
+                                  style={{ ...smallButton, borderWidth: 0, cursor: "pointer" }}
+                                  hoverStyle={{ opacity: 0.88 }}
+                                  activeStyle={{ transform: "scale(0.97)" }}
+                                >
+                                  <Text class="text-primary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                                    {t("library.confirmDeleteButton")}
+                                  </Text>
+                                </View>
+                                <View
+                                  role="button"
+                                  testID={`wave-delete-cancel-${item.name}`}
+                                  accessibilityLabel={t("library.cancelDeleteLabel")}
+                                  onPress={() => confirmDelete.set(null)}
+                                  class="bg-secondary border border-border"
+                                  style={{ ...smallButton, cursor: "pointer" }}
+                                  hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                                  activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                                >
+                                  <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                                    {t("common.cancel")}
+                                  </Text>
+                                </View>
+                              </View>
+                            </View>
+                          </If>
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </Scroll>
               </View>
-            </Scroll>
-          )}
+            )}
+            <View
+              class={dropZoneActive() ? "bg-accent" : "bg-card"}
+              style={{ ...fileLine, flexWrap: "wrap", paddingTop: 10, paddingBottom: 10, borderTopWidth: 1, borderTopColor: token("border") }}
+            >
+              <View style={{ flex: 1, minWidth: 130, flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Icon name="folderOpen" size={15} color="muted" />
+                <Text testID="upload-target-hint" class="text-muted-foreground" tooltip={<Hint label={uploadTargetName()} />}
+                  style={{ fontSize: 12, numberOfLines: 1, flexShrink: 1 }}>
+                  {t("library.uploadTarget", { folder: uploadTargetName() })}
+                </Text>
+              </View>
+              <If when={filePageCount() <= 1 && !tiny()}>
+                <Icon name="upload" size={14} color="muted" />
+                <Text testID="upload-drop-hint" class="text-muted-foreground" style={{ fontSize: 12 }}>
+                  {t("library.dropHint")}
+                </Text>
+              </If>
+              <If when={filePageCount() > 1 && !props.loading && !props.error}>
+                <If when={!tiny()}>
+                  <View role="button" testID="library-select-page"
+                    accessibilityLabel={pageSelected() ? t("library.clearPage") : t("library.selectPage")}
+                    onPress={togglePage} style={{ padding: 6, cursor: "pointer" }}>
+                    <Text class="text-accent-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+                      {pageSelected() ? t("library.clearPage") : t("library.selectPage")}
+                    </Text>
+                  </View>
+                </If>
+                <View
+                  testID="library-pagination"
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 12,
+                  }}
+                >
+                  <View
+                    role="button"
+                    testID="library-page-prev"
+                    accessibilityLabel={t("library.prevPage")}
+                    accessibilityState={{ disabled: currentFilePage() <= 1 }}
+                    onPress={() => {
+                      if (currentFilePage() > 1) goToFilePage(currentFilePage() - 1);
+                    }}
+                    class="bg-secondary border border-border"
+                    style={{
+                      ...smallButton,
+                      cursor: currentFilePage() <= 1 ? "default" : "pointer",
+                      opacity: currentFilePage() <= 1 ? 0.45 : 1,
+                    }}
+                    hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                    activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                  >
+                    <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                      {t("library.prevPage")}
+                    </Text>
+                  </View>
+                  <Text
+                    testID="library-page-info"
+                    accessibilityLabel={t("library.pageLabel", {
+                      page: currentFilePage(),
+                      pages: filePageCount(),
+                    })}
+                    class="text-muted-foreground"
+                    style={{ fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}
+                  >
+                    {`${currentFilePage()} / ${filePageCount()}`}
+                  </Text>
+                  <View
+                    role="button"
+                    testID="library-page-next"
+                    accessibilityLabel={t("library.nextPage")}
+                    accessibilityState={{ disabled: currentFilePage() >= filePageCount() }}
+                    onPress={() => {
+                      if (currentFilePage() < filePageCount()) goToFilePage(currentFilePage() + 1);
+                    }}
+                    class="bg-secondary border border-border"
+                    style={{
+                      ...smallButton,
+                      cursor: currentFilePage() >= filePageCount() ? "default" : "pointer",
+                      opacity: currentFilePage() >= filePageCount() ? 0.45 : 1,
+                    }}
+                    hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                    activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                  >
+                    <Text class="text-secondary-foreground" style={{ fontSize: 11, fontWeight: "600" }}>
+                      {t("library.nextPage")}
+                    </Text>
+                  </View>
+                </View>
+              </If>
+            </View>
+            <If when={dropZoneActive()}>
+              <View class="bg-accent border border-primary" style={{
+                position: "absolute", left: 8, top: 8, right: 8, bottom: 8, pointerEvents: "none",
+                borderWidth: 2, borderRadius: 10, alignItems: "center", justifyContent: "center", gap: 10,
+              }}>
+                <Icon name="upload" size={36} color="accent" />
+                <Text class="text-accent-foreground" style={{ fontSize: 18, fontWeight: "700" }}>{t("library.dropActive")}</Text>
+                <Text class="text-foreground" style={{ fontSize: 13 }}>{t("library.uploadTarget", { folder: uploadTargetName() })}</Text>
+              </View>
+            </If>
           </View>
         </View>
       </View>
+      <If when={movingFiles() !== null}>
+        <MoveFileDialog names={movingFiles() ?? []} catalog={catalog()}
+          onCancel={() => movingFiles.set(null)} onMove={moveSelection} />
+      </If>
+      <If when={deletingFiles() !== null}>
+        <DeleteSelectionDialog names={deletingFiles() ?? []}
+          cancel={() => deletingFiles.set(null)} confirm={deleteSelection} />
+      </If>
+      <If when={busyCount() > 0}>
+        <Dialog animation="none" closeOnEscape={false} closeOnBackdropPress={false}
+          backdropStyle={{ backgroundColor: "rgba(8,18,42,0.25)" }} class="bg-card shadow-lg"
+          style={{ margin: "auto", padding: 20, borderRadius: 12 }}>
+          <Text class="text-foreground" style={{ fontSize: 14 }}>{t("library.working", { count: busyCount() })}</Text>
+        </Dialog>
+      </If>
       <ContextMenuHost />
     </View>
   );

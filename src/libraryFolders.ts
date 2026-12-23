@@ -28,6 +28,8 @@ export type CatalogCommand =
   | { op: "rename"; id: number; name: string }
   | { op: "moveFolder"; id: number; parent: number }
   | { op: "remove"; id: number }
+  | { op: "assignMany"; names: string[]; folder: number }
+  | { op: "forgetMany"; names: string[] }
   | { op: "assign"; name: string; folder: number }
   | { op: "renameFile"; name: string; next: string }
   | { op: "forget"; name: string };
@@ -154,21 +156,27 @@ export function flattenFolderTree(
 ): FlatFolderRow[] {
   const rows: FlatFolderRow[] = [];
   const placed = new Set<number>();
-  const walk = (parent: number, depth: number) => {
-    for (const node of folderChildren(folders, parent)) {
+  const children = new Map<number, FolderNode[]>();
+  const ids = new Set(folders.map((node) => node.id));
+  for (const node of [...folders].sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)) {
+    const parent = ids.has(node.parent) ? node.parent : ALL_FILES_ID;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(node);
+    children.set(parent, siblings);
+  }
+  const walk = (parent: number, depth: number, visible: boolean) => {
+    for (const node of children.get(parent) ?? []) {
       if (placed.has(node.id)) continue;
       placed.add(node.id);
-      rows.push({ node, depth });
-      if (!collapsed.has(node.id)) walk(node.id, depth + 1);
+      if (visible) rows.push({ node, depth });
+      // Mark hidden descendants as placed too, so they cannot reappear as roots.
+      walk(node.id, depth + 1, visible && !collapsed.has(node.id));
     }
   };
-  walk(ALL_FILES_ID, 0);
-  const orphans = folders
-    .filter((folder) => !placed.has(folder.id))
-    .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
-  for (const node of orphans) {
-    placed.add(node.id);
-    rows.push({ node, depth: 0 });
+  walk(ALL_FILES_ID, 0, true);
+  // Keep malformed cycles reachable without descending into them again.
+  for (const node of folders) {
+    if (!placed.has(node.id)) rows.push({ node, depth: 0 });
   }
   return rows;
 }

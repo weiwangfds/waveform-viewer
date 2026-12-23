@@ -117,6 +117,15 @@ library.searchPlaceholder:
 library.searchClear:
   en: "Clear search"
   zh-CN: "清除搜索"
+library.prevPage:
+  en: "Previous"
+  zh-CN: "上一页"
+library.nextPage:
+  en: "Next"
+  zh-CN: "下一页"
+library.pageLabel:
+  en: "Page %{page} / %{pages}"
+  zh-CN: "第 %{page} / %{pages} 页"
 library.searchEmpty:
   en: "No matching files"
   zh-CN: "没有匹配的文件"
@@ -135,15 +144,51 @@ library.changeStorageLabel:
 library.changeLocation:
   en: "Change"
   zh-CN: "修改位置"
-library.uploadTitle:
-  en: "Upload waveforms"
-  zh-CN: "上传波形"
 library.uploadHint:
-  en: "Choose CSV/TSV/TXT or oscilloscope binary files (ISF, WFM, TRC, AGxx BIN, Rigol, Siglent, R&S, Yokogawa, HDF5); Rust builds the waveform pyramid in the background"
-  zh-CN: "选择 CSV/TSV/TXT 或示波器二进制文件（ISF、WFM、TRC、AGxx BIN、Rigol、Siglent、R&S、Yokogawa、HDF5），由 Rust 后台流式预计算波形金字塔并加入列表"
+  en: "CSV, TSV, TXT, ISF, WFM, TRC, BIN, HDF5 and other oscilloscope formats"
+  zh-CN: "支持 CSV、TSV、TXT、ISF、WFM、TRC、BIN、HDF5 等示波器文件"
 library.dropHint:
-  en: "…or drag & drop captures straight from your file manager"
-  zh-CN: "……也可以把波形文件直接拖进本窗口上传"
+  en: "Drag files here to upload"
+  zh-CN: "拖入波形文件即可上传"
+library.dropActive:
+  en: "Release to upload"
+  zh-CN: "松开鼠标上传文件"
+library.pickFiles:
+  en: "Choose files"
+  zh-CN: "选择文件"
+library.searchResults:
+  en: "All search results"
+  zh-CN: "全库搜索结果"
+library.showFolders:
+  en: "Show folders"
+  zh-CN: "展开文件夹栏"
+library.hideFolders:
+  en: "Hide folders"
+  zh-CN: "收起文件夹栏"
+library.fileActions:
+  en: "Actions for %{name}"
+  zh-CN: "管理文件「%{name}」"
+library.folderActions:
+  en: "Folder actions for %{name}"
+  zh-CN: "管理文件夹「%{name}」"
+library.fileName:
+  en: "Name"
+  zh-CN: "文件名"
+library.fileSize:
+  en: "Size"
+  zh-CN: "大小"
+library.fileTime:
+  en: "Uploaded"
+  zh-CN: "上传时间"
+library.actions:
+  en: "Actions"
+  zh-CN: "操作"
+library.sortAsc:
+  en: "Sort by %{field} ascending"
+  zh-CN: "按%{field}升序排列"
+library.sortDesc:
+  en: "Sort by %{field} descending"
+  zh-CN: "按%{field}降序排列"
 library.uploadLabel:
   en: "Upload waveforms"
   zh-CN: "上传波形"
@@ -157,7 +202,7 @@ library.filesTitle:
   en: "Waveform files"
   zh-CN: "波形文件"
 library.foldersTitle:
-  en: "FOLDERS"
+  en: "Folders"
   zh-CN: "文件夹"
 library.folderAll:
   en: "All files"
@@ -208,8 +253,11 @@ library.folderEmpty:
   en: "This folder is empty"
   zh-CN: "此文件夹为空"
 library.folderEmptyHint:
-  en: "Drag files onto a folder in the tree, or import while it is selected"
-  zh-CN: "可以把文件拖到左侧文件夹上，或选中它后导入新文件"
+  en: "Upload a capture here or move files from another folder"
+  zh-CN: "可直接上传波形，或从其他文件夹移入文件"
+library.moveFile:
+  en: "Move %{name} to another folder"
+  zh-CN: "将 %{name} 移动到其他文件夹"
 library.moveTo:
   en: "Move to"
   zh-CN: "移动到"
@@ -226,8 +274,8 @@ library.empty:
   en: "No waveform files yet"
   zh-CN: "还没有波形文件"
 library.emptyHint:
-  en: "Click \"Upload waveforms\" above to add oscilloscope waveform files"
-  zh-CN: "点击上方「上传波形」添加示波器波形文件"
+  en: "Drop captures here or choose files from your device"
+  zh-CN: "将波形文件拖到这里，或从设备中选择文件"
 library.parseFailed:
   en: "Parse failed: %{error}"
   zh-CN: "解析失败：%{error}"
@@ -993,6 +1041,72 @@ report.swap:
 report.updating:
   en: "Updating…"
   zh-CN: "正在更新…"
+library.selectFile:
+  en: "Select %{name}"
+  zh-CN: "选择 %{name}"
+library.selectAll:
+  en: "Select all %{count} matching files across pages"
+  zh-CN: "跨页全选当前列表的 %{count} 个文件"
+library.selectPage:
+  en: "Select page"
+  zh-CN: "选择本页"
+library.clearPage:
+  en: "Deselect page"
+  zh-CN: "取消本页"
+library.clearSelection:
+  en: "Clear selection"
+  zh-CN: "取消选择"
+library.selected:
+  en: "%{count} of %{total} selected"
+  zh-CN: "已选 %{count} / %{total} 项"
+library.selectRemaining:
+  en: "Select all %{count}"
+  zh-CN: "全选 %{count} 项"
+library.selectedCount:
+  en: "%{count} files selected"
+  zh-CN: "已选择 %{count} 个文件"
+library.exportZip:
+  en: "Export ZIP"
+  zh-CN: "导出文件"
+library.exportZipHint:
+  en: "Download the selected captures in one ZIP archive"
+  zh-CN: "将选中的波形文件打包为 ZIP"
+library.moveSelection:
+  en: "Move selected files"
+  zh-CN: "移动所选文件"
+library.deleteSelection:
+  en: "Delete selected files"
+  zh-CN: "删除所选文件"
+library.deleteQuestion:
+  en: "Delete %{count} selected files?"
+  zh-CN: "删除选中的 %{count} 个文件？"
+library.deleteWarningWeb:
+  en: "These shared files will be permanently deleted from the server for everyone, including selections on other pages. This cannot be undone."
+  zh-CN: "将从服务器永久删除下列共享文件，包括其他页面上的所选项。所有访问者都将无法再打开这些文件，此操作无法撤销。"
+library.deleteWarning:
+  en: "This permanently deletes the listed files, their caches and annotations from the library, including selections on other pages."
+  zh-CN: "将永久删除下列文件在库中的源文件、缓存和标注，包括其他页面上的所选项。此操作无法撤销。"
+library.deletedCount:
+  en: "Deleted %{count} files"
+  zh-CN: "已删除 %{count} 个文件"
+library.partialDelete:
+  en: "Deleted %{count}. %{failed} failed, including %{name} (%{error})."
+  zh-CN: "已删除 %{count} 个文件，%{failed} 个失败。%{name} 删除失败，原因是 %{error}"
+library.movedCount:
+  en: "Moved %{count} files"
+  zh-CN: "已移动 %{count} 个文件"
+library.working:
+  en: "Processing %{count} selected files…"
+  zh-CN: "正在处理所选的 %{count} 个文件…"
+library.zipSaved:
+  en: "Exported %{count} files to %{path}"
+  zh-CN: "已打包 %{count} 个文件到 %{path}"
+library.zipCached:
+  en: "Exported %{count} files to %{path}. %{cached} cache-only captures are in .waveforms/."
+  zh-CN: "已打包 %{count} 个文件到 %{path}，其中 %{cached} 个仅有缓存，保存在压缩包的 .waveforms/ 目录中。"
+library.zipWeb:
+  en: "Started a ZIP download of %{count} files"
+  zh-CN: "已发起包含 %{count} 个文件的 ZIP 下载"
 library.batchExport:
   en: "Batch export"
   zh-CN: "批量导出"
@@ -1051,8 +1165,8 @@ sop.sec.library.p1:
   en: "The library is the home screen: manage storage, upload new captures and organize existing files."
   zh-CN: "文件库是主界面：管理存储位置、上传新波形、整理已有文件。"
 sop.lib.p2:
-  en: "Typical flow: ① confirm or change the storage directory; ② press Upload and pick one or more files — each converts in the background with live progress and speed; ③ press Open to view, or rename / edit tags & remark / delete inline; ④ press Batch export for a JSON + CSV metrics report covering the whole library."
-  zh-CN: "典型流程：① 确认/修改存储位置；② 点「上传波形」选择一个或多个文件，后台逐个转换并实时显示进度与速度；③ 点「打开」查看，或行内重命名、编辑标签/备注、删除；④ 点「批量导出」生成覆盖整个库的 JSON + CSV 指标报告。"
+  en: "Upload captures, then click a file name to view it. Check the files you want to move, delete or export. The header checkbox selects all pages of the current folder or search. Changing folders or editing the search clears the selection."
+  zh-CN: "上传波形后，点击文件名查看。勾选文件后可批量移动、删除或导出。表头复选框会跨页全选当前文件夹或搜索结果。切换文件夹或修改搜索会清空选择。"
 sop.lib.m1:
   en: "Storage location — shows the current directory; \"Change\" moves where source files and caches are kept."
   zh-CN: "存储位置 — 显示当前目录，「修改位置」可更换；原始文件与缓存都存这里。"
@@ -1060,11 +1174,11 @@ sop.lib.m2:
   en: "Upload waveforms — picks one or many files; Rust converts them in the background with per-file progress."
   zh-CN: "上传波形 — 可多选；Rust 后台流式转换，逐文件显示进度。"
 sop.lib.m3:
-  en: "Batch export — builds a metrics summary (JSON + CSV) for every file in the library."
-  zh-CN: "批量导出 — 一键对库内全部波形生成指标汇总报告（JSON + CSV）。"
+  en: "Export ZIP saves selected files. Clear the selection to use Batch export for library-wide metrics in JSON and CSV."
+  zh-CN: "「导出文件」将所选文件打包为 ZIP。取消选择后，可用「批量导出」生成全库指标的 JSON 和 CSV 报表。"
 sop.lib.m4:
-  en: "File list — sorted by import time with size and date; press the name or \"Open\" to view."
-  zh-CN: "波形文件列表 — 按导入时间排序，显示大小与时间；点击名称或「打开」进入查看器。"
+  en: "Shift-click a checkbox to select a range. Use Ctrl/Cmd+A to select all matching files and Escape to clear."
+  zh-CN: "按住 Shift 点击复选框可连续选择。Ctrl/Cmd+A 全选当前列表，Esc 取消选择。"
 sop.lib.m5:
   en: "Row actions — open, rename, edit tags/remark, delete."
   zh-CN: "行内操作 — 打开、重命名、编辑标签/备注、删除。"
@@ -1566,3 +1680,36 @@ session.failed:
 measure.marker:
   en: "Measurement at %{time}"
   zh-CN: "量测位置 %{time}"
+browser.conflict:
+  en: "Another tab saved changes"
+  zh-CN: "其他标签页已保存修改"
+browser.choose:
+  en: "%{label} changed in this browser. Load the latest saved version and discard this tab’s changes, or replace it with this tab’s version."
+  zh-CN: "此浏览器中的%{label}已有更新。载入最新版本会放弃本页修改，使用本页版本则会覆盖其他标签页的修改。"
+browser.latest:
+  en: "Load latest"
+  zh-CN: "载入最新版本"
+browser.replace:
+  en: "Replace with mine"
+  zh-CN: "使用本页版本"
+browser.guides:
+  en: "Guides for %{name}"
+  zh-CN: "「%{name}」辅助线"
+browser.notes:
+  en: "Annotations for %{name}"
+  zh-CN: "「%{name}」标注"
+browser.meta:
+  en: "Tags and remarks"
+  zh-CN: "标签和备注"
+browser.private:
+  en: "Shared files · Annotations, guides, tags and remarks stay in this browser"
+  zh-CN: "文件共享 · 标注、辅助线、标签和备注仅保存在此浏览器"
+browser.guideError:
+  en: "Local storage unavailable. Guide changes may be lost when you leave."
+  zh-CN: "本地存储不可用，离开页面后可能丢失辅助线修改。"
+browser.storageError:
+  en: "Could not save changes in this browser"
+  zh-CN: "无法在此浏览器中保存修改"
+library.confirmDeleteWeb:
+  en: "Permanently delete %{name} from the shared server for everyone?"
+  zh-CN: "从服务器永久删除共享文件 %{name}？所有访问者都将无法再打开它。"

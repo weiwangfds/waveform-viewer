@@ -74,6 +74,10 @@ export function createHost(player) {
     } else {
       throw new Error("unsupported download payload");
     }
+    return saveBlob(blob, name);
+  };
+
+  const saveBlob = (blob, name) => {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -85,6 +89,75 @@ export function createHost(player) {
     return { ok: true };
   };
 
+  // IndexedDB serializes read/write transactions across tabs, including
+  // plain HTTP deployments where the Web Locks API may be unavailable.
+  let database;
+  const openNotes = () => {
+    if (!database) {
+      database = new Promise((resolve, reject) => {
+        const request = indexedDB.open("waveform-viewer-edits", 1);
+        request.onupgradeneeded = () => request.result.createObjectStore("edits");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    }
+    return database;
+  };
+
+  const localEdit = async ({ scope, key, initial, expected, value, action }) => {
+    const db = await openNotes();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction("edits", "readwrite");
+      const store = tx.objectStore("edits");
+      const id = [scope, key];
+      const request = store.get(id);
+      let result;
+      request.onsuccess = () => {
+        // A null tombstone prevents migration from resurrecting deleted edits.
+        const missing = request.result === undefined;
+        const current = missing ? initial ?? null : request.result;
+        if (action === "load") {
+          if (missing && current !== null) store.put(current, id);
+          result = { ok: true, value: current };
+        } else if (action === "save" && (current === expected || current === value)) {
+          store.put(value, id);
+          result = { ok: true, value };
+        } else {
+          result = { ok: false, value: current };
+        }
+      };
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = () => reject(tx.error || new Error("Browser storage unavailable"));
+    });
+  };
+
+  const downloadArchive = async ({ names, name }) => {
+    // A relative address stays beside the page, so subpath deployments post
+    // to `<mount>/api/exports/zip` on the same origin.
+    const endpoint = "api/exports/zip";
+    let handle;
+    if (window.showSaveFilePicker && navigator.userActivation?.isActive) {
+      try {
+        handle = await window.showSaveFilePicker({ suggestedName: name });
+      } catch (error) {
+        if (error.name === "AbortError") return false;
+        if (error.name !== "SecurityError") throw error;
+      }
+    }
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(names),
+    });
+    if (!response.ok || !response.headers.get("content-type")?.includes("application/zip")) {
+      const detail = await response.json().catch(() => null);
+      throw new Error(detail?.error || `HTTP ${response.status}`);
+    }
+    if (handle) await response.body.pipeTo(await handle.createWritable());
+    else saveBlob(await response.blob(), name);
+    return true;
+  };
+
   return {
     async call(name, args) {
       switch (name) {
@@ -94,6 +167,10 @@ export function createHost(player) {
           return await uploadChunk(args);
         case "waveform.releaseFile":
           return releaseFile(args);
+        case "waveform.localEdit":
+          return await localEdit(args);
+        case "waveform.downloadArchive":
+          return await downloadArchive(args);
         case "waveform.download":
           return downloadFile(args);
         default:
