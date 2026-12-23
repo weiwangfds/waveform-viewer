@@ -10,7 +10,6 @@
 
 ## 下载
 
-- **macOS**：通用 `.tar.gz`（Apple silicon + Intel）
 - **Windows**：`.zip` / `-setup.exe` 安装包
 - **Linux**：`.tar.gz`
 - **Web（Docker）**：`waveform-viewer-web-image.tar.gz`（`docker load -i` 后运行），同时推送 `ghcr.io/weiwangfds/waveform-viewer-web`

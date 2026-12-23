@@ -108,7 +108,6 @@ A bookmark records the interpolated voltage at the chosen time. Drag the point t
 
 Get the latest packaged builds from [GitHub Releases](https://github.com/weiwangfds/waveform-viewer/releases):
 
-- **macOS**: universal `.tar.gz` (Apple silicon + Intel)
 - **Windows**: `.zip` (plus a `-setup.exe` installer when built with Inno Setup)
 - **Linux**: `.tar.gz`
 
@@ -209,11 +208,11 @@ nsh.json                        app metadata and dependencies
 
 Pushing a tag like `v1.0.0` (or running the **Build and Release** workflow manually with a tag) runs the full release pipeline:
 
-- builds desktop packages on macOS, Linux and Windows;
+- builds desktop packages on Linux and Windows;
 - builds the web Docker image and pushes it to `ghcr.io/<owner>/waveform-viewer-web` with the version tag (for example `v1.0.0`) and commit SHA tags, plus `latest` for stable releases (prereleases do not move `latest`);
 - publishes a GitHub Release with all desktop packages, the compressed Docker image `waveform-viewer-web-image.tar.gz`, and its `.sha256` checksum.
 
-Running that workflow manually with an **empty tag** builds and uploads the macOS/Linux/Windows desktop package artifacts without building the Docker image or creating a release.
+Running that workflow manually with an **empty tag** builds and uploads the Linux/Windows desktop package artifacts without building the Docker image or creating a release.
 
 ```sh
 git tag v1.0.0

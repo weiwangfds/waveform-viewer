@@ -52,13 +52,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macos-latest (arm64) is capacity-constrained on hosted runners and
-          # jobs get cancelled after the acquisition window; the Intel pool
-          # still builds the universal binary (nsh package cross-compiles).
-          - os: macos-15-intel
-            target: macos
-            artifact: waveform-viewer-macos
-            package_args: "--arch universal --sign -"
           - os: ubuntu-24.04
             target: linux
             artifact: waveform-viewer-linux
@@ -86,10 +79,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang pkg-config libgtk-4-dev libpango1.0-dev libwebkitgtk-6.0-dev
 
-      - name: Add macOS Rust targets
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
       - name: Install Inno Setup
         if: runner.os == 'Windows'
         shell: pwsh
@@ -104,15 +93,6 @@ jobs:
             --build "${{ github.run_number }}" \
             ${{ matrix.package_args }} \
             --out dist
-
-      - name: Archive macOS app as fallback
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          if ! compgen -G "dist/*.tar.gz" > /dev/null; then
-            archive="dist/waveform-viewer-${{ needs.meta.outputs.version }}-macos-universal.tar.gz"
-            tar -czf "$archive" -C dist waveform-viewer.app
-          fi
 
       - name: Upload package artifacts
         uses: actions/upload-artifact@v4

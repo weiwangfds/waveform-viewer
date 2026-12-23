@@ -112,7 +112,6 @@
 
 从 [GitHub Releases](https://github.com/weiwangfds/waveform-viewer/releases) 获取最新构建包：
 
-- **macOS**：通用 `.tar.gz`（Apple silicon + Intel）
 - **Windows**：`.zip`（使用 Inno Setup 构建时附带 `-setup.exe` 安装包）
 - **Linux**：`.tar.gz`
 
@@ -213,11 +212,11 @@ nsh.json                        应用元数据与依赖
 
 推送类似 `v1.0.0` 的 tag（或带 tag 手动运行 **Build and Release** workflow）会自动完成整套发布流程：
 
-- 在 macOS、Linux 和 Windows 上构建桌面端安装包；
+- 在 Linux 和 Windows 上构建桌面端安装包；
 - 构建 web Docker 镜像，推送到 `ghcr.io/<owner>/waveform-viewer-web`，标签包括版本 tag（如 `v1.0.0`）和提交 SHA，稳定版同时更新 `latest`（预发布版本不更新 `latest`）；
 - 创建 GitHub Release，附带所有桌面端安装包、Docker 压缩镜像包 `waveform-viewer-web-image.tar.gz` 及其 `.sha256` 校验文件。
 
-手动运行该 workflow 时 `tag` 留空，只会构建并上传 macOS/Linux/Windows 桌面端安装包 artifact，不会构建 Docker 镜像或创建 Release。
+手动运行该 workflow 时 `tag` 留空，只会构建并上传 Linux/Windows 桌面端安装包 artifact，不会构建 Docker 镜像或创建 Release。
 
 ```sh
 git tag v1.0.0
