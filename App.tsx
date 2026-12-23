@@ -105,6 +105,8 @@ function App() {
 
   /** Keeps the selection valid once the folder set changes. */
   const ensureFolderSelection = (next: CatalogState | null) => {
+    // A failed catalog command resolves null: keep the current selection.
+    if (!next) return;
     const selected = selectedFolderId();
     if (selected > DEFAULT_FOLDER_ID && (!next || !next.folders.some((folder) => folder.id === selected))) {
       selectedFolderId.set(ALL_FILES_ID);

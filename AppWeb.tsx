@@ -27,7 +27,6 @@ import {
   DEFAULT_FOLDER_ID,
   EMPTY_CATALOG,
   catalogErrorText,
-  parseCatalogResponse,
   type CatalogCommand,
   type CatalogState,
 } from "./src/libraryFolders";
@@ -113,7 +112,7 @@ function AppWeb() {
 
   const runCatalog = async (command: CatalogCommand, reportError = true): Promise<CatalogState | null> => {
     try {
-      const next = parseCatalogResponse(await runWebLibraryCommand(API_BASE, command));
+      const next = await runWebLibraryCommand(API_BASE, command);
       catalog.set(next);
       ensureFolderSelection(next);
       return next;
@@ -125,6 +124,8 @@ function AppWeb() {
 
   /** Keeps the selection valid once the folder set changes. */
   const ensureFolderSelection = (next: CatalogState | null) => {
+    // A failed catalog command resolves null: keep the current selection.
+    if (!next) return;
     const selected = selectedFolderId();
     if (selected > DEFAULT_FOLDER_ID && (!next || !next.folders.some((folder) => folder.id === selected))) {
       selectedFolderId.set(ALL_FILES_ID);

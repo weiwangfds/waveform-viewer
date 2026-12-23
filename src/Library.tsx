@@ -1,4 +1,4 @@
-import { computed, createMotion, Image, locale, motions, Scroll, signal, Text, token, View } from "nsh";
+import { appInfo, computed, createMotion, Image, locale, motions, Scroll, signal, Text, token, View } from "nsh";
 import { Input, Link } from "nsh/base";
 import type { MenuItem } from "nsh/desktop";
 import appIcon from "../icon.svg";
@@ -321,14 +321,16 @@ export function WaveLibrary(props: WaveLibraryProps) {
   // Visible rows: searching sweeps every file in the library; otherwise the
   // list shows everything under "All files" or one folder's members.
   const visibleFiles = computed(() => {
+    const currentCatalog = catalog();
     const query = searchQuery();
     if (query) {
       return props.files.filter((file) => matchesSearch(file, query));
     }
     if (folderPanel && selectedFolder() !== ALL_FILES_ID) {
-      return props.files.filter((file) => folderOf(catalog(), file.name) === selectedFolder());
+      return props.files.filter((file) => folderOf(currentCatalog, file.name) === selectedFolder());
     }
-    return props.files;
+    // Fresh array so folder badges refresh when assignments change in "All files".
+    return props.files.map((file) => file);
   });
   const folderRows = computed(() => flattenFolderTree(catalog().folders, collapsedFolders()));
   const fileCounts = computed(() => folderCounts(catalog(), props.files.map((file) => file.name)));
@@ -344,6 +346,8 @@ export function WaveLibrary(props: WaveLibraryProps) {
     if (selected === ALL_FILES_ID) return t("library.folderDefault");
     return catalog().folders.find((folder) => folder.id === selected)?.name ?? t("library.folderDefault");
   });
+  const appVersion = appInfo().version;
+  const versionLabel = appVersion ? `v${appVersion}` : "";
   return (
     <View testID="home-screen" class="bg-background" style={{ ...motion.style, flex: 1 }}>
       <View style={{ flex: 1, flexDirection: "column", padding: 16, gap: 12 }}>
@@ -359,9 +363,31 @@ export function WaveLibrary(props: WaveLibraryProps) {
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <Image src={appIcon} style={{ width: 38, height: 38, borderRadius: 10 }} />
             <View style={{ flexDirection: "column", gap: 1 }}>
-              <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700", letterSpacing: -0.2 }}>
-                {t("library.title")}
-              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Text class="text-foreground" style={{ fontSize: 20, fontWeight: "700", letterSpacing: -0.2 }}>
+                  {t("library.title")}
+                </Text>
+                <If when={versionLabel !== ""}>
+                  <Text
+                    testID="app-version"
+                    accessibilityLabel={versionLabel}
+                    class="text-muted-foreground border border-border bg-muted/60"
+                    style={{
+                      fontSize: 10,
+                      fontWeight: "600",
+                      paddingLeft: 6,
+                      paddingRight: 6,
+                      paddingTop: 2,
+                      paddingBottom: 2,
+                      borderRadius: 999,
+                      overflow: "hidden",
+                      fontVariant: ["tabular-nums"],
+                    }}
+                  >
+                    {versionLabel}
+                  </Text>
+                </If>
+              </View>
               <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
                 {t("library.subtitle")}
               </Text>
@@ -777,7 +803,7 @@ export function WaveLibrary(props: WaveLibraryProps) {
                       {fileCounts().get(DEFAULT_FOLDER_ID) ?? 0}
                     </Text>
                   </View>
-                  <Each of={folderRows()} key={(row) => row.node.id}>
+                  <Each of={folderRows()} key={(row) => `${row.node.id}:${row.node.parent}:${row.node.name}:${row.depth}`}>
                     {(row) => {
                       const node = row().node;
                       const depth = row().depth;
@@ -1246,7 +1272,20 @@ export function WaveLibrary(props: WaveLibraryProps) {
                     );
                   }}
                 </Each>
-                <Each of={visibleFiles()} key={(file) => file.path}>
+                <Each
+                  of={visibleFiles()}
+                  key={(file) =>
+                    [
+                      file.path,
+                      folderOf(catalog(), file.name),
+                      file.size,
+                      file.meta?.remark ?? "",
+                      (file.meta?.tags ?? []).join("\u0001"),
+                      selectedFolder(),
+                      searching() ? "1" : "0",
+                    ].join("\u0002")
+                  }
+                >
                   {(file) => {
                     const item = file();
                     const meta = item.meta;

@@ -458,6 +458,12 @@ const openLibrary = async (dir: string) => {
   return app;
 };
 
+test("the library header shows the app version", async () => {
+  const app = await openLibrary(`/tmp/nsh-wave-version-${Date.now()}`);
+  await app.waitFor("id:app-version");
+  expect(app.accessibility("id:app-version")?.label).toMatch(/^v\d+\.\d+\.\d+/);
+});
+
 const pickBytes = (app: App, name: string, csv: string) => {
   const data = new Uint8Array(csv.length);
   for (let i = 0; i < csv.length; i++) data[i] = csv.charCodeAt(i);
@@ -514,6 +520,43 @@ test("duplicate folder names are rejected with a localized notice", async () => 
   await app.press("id:folder-editor-save");
   await app.waitFor("id:home-notice", { timeout: 10_000 });
   expect(app.texts()).toContain("同名文件夹已存在");
+});
+
+test("folder renames refresh the tree and failed deletes keep the selection", async () => {
+  const app = await openLibrary(`/tmp/nsh-wave-folder-sync-${Date.now()}`);
+  pickBytes(app, "ramp.csv", "0,0\n1,1\n2,0.5\n3,0.2\n");
+  await app.press("id:upload-wave");
+  await app.waitUntil(() => app.shows("id:wave-file-ramp.csv"), { timeout: 20_000 });
+
+  await app.press("id:folder-new");
+  await app.waitFor("id:folder-name-input");
+  await app.type("id:folder-name-input", "ProjA");
+  await app.press("id:folder-editor-save");
+  await app.waitFor("id:library-folder-ProjA", { timeout: 10_000 });
+
+  // Moving the capture into the folder keeps it visible under "All files".
+  await app.drag("id:wave-file-card-ramp.csv", "id:library-folder-ProjA");
+  await app.waitUntil(() => app.texts().includes("ProjA"), { timeout: 10_000 });
+
+  await app.rightClick("id:library-folder-ProjA");
+  await app.chooseMenuItem("重命名");
+  await app.waitFor("id:folder-name-input");
+  await app.clear("id:folder-name-input");
+  await app.type("id:folder-name-input", "ProjB");
+  await app.press("id:folder-editor-save");
+  await app.waitFor("id:library-folder-ProjB", { timeout: 10_000 });
+  expect(app.shows("id:library-folder-ProjA")).toBe(false);
+
+  // A rejected delete keeps the current folder bound for uploads.
+  await app.press("id:library-folder-ProjB");
+  await app.waitUntil(() => app.texts().includes("上传到：ProjB"), { timeout: 10_000 });
+  await app.rightClick("id:library-folder-ProjB");
+  await app.chooseMenuItem("删除");
+  await app.waitFor("id:folder-delete-confirm-ProjB");
+  await app.press("id:folder-delete-confirm-button-ProjB");
+  await app.waitUntil(() => app.texts().includes("文件夹非空，无法删除"), { timeout: 10_000 });
+  expect(app.texts()).toContain("上传到：ProjB");
+  expect(app.shows("id:library-folder-ProjB")).toBe(true);
 });
 
 test("files dropped from the file manager import into the selected folder", async () => {
