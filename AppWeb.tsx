@@ -1,4 +1,4 @@
-import { effect, host, mount, Picker, signal, Storage, View } from "nsh";
+import { effect, host, mount, Picker, signal, Storage, UrlScheme, View } from "nsh";
 import type { PickedFile } from "nsh";
 import { Head } from "nsh/web";
 import { t } from "nsh/i18n";
@@ -31,9 +31,11 @@ import {
   type CatalogCommand,
   type CatalogState,
 } from "./src/libraryFolders";
+import { sharedFileFromUrl, urlWithSharedFile } from "./src/webShare";
 
 const API_BASE = "/api";
 const FILE_META_KEY = "waveform-file-meta";
+const LIBRARY_FOLDER_KEY = "waveform-library-folder";
 
 installWebWaveBackend({ apiBase: API_BASE });
 
@@ -83,8 +85,10 @@ async function delay(ms: number): Promise<void> {
 function AppWeb() {
   loadAppearance();
   loadLanguage();
-  const screen = signal<"home" | "viewer" | "sop">("home");
-  const selectedName = signal<string | null>(null);
+  // A shared address (`/?file=<name>`) opens that waveform straight away.
+  const initialSharedFile = sharedFileFromUrl(UrlScheme.url());
+  const screen = signal<"home" | "viewer" | "sop">(initialSharedFile ? "viewer" : "home");
+  const selectedName = signal<string | null>(initialSharedFile);
   const files = signal<WaveformFile[]>([]);
   const filesLoading = signal(false);
   const filesError = signal<string | null>(null);
@@ -95,12 +99,23 @@ function AppWeb() {
   const batchExporting = signal(false);
   const catalog = signal<CatalogState>(EMPTY_CATALOG);
   const selectedFolderId = signal(ALL_FILES_ID);
+  const folderSelectionLoaded = signal(false);
+  const desktopDownloadUrl = signal<string | undefined>(undefined);
   const pendingHostUploads = new Map<string, PendingHostUpload>();
+
+  // The deployer points this at the desktop download page; unset means the
+  // header keeps no download entry.
+  effect(() => {
+    void fetchWebConfig(API_BASE)
+      .then((config) => desktopDownloadUrl.set(config.desktopDownloadUrl))
+      .catch(() => {});
+  });
 
   const runCatalog = async (command: CatalogCommand, reportError = true): Promise<CatalogState | null> => {
     try {
       const next = parseCatalogResponse(await runWebLibraryCommand(API_BASE, command));
       catalog.set(next);
+      ensureFolderSelection(next);
       return next;
     } catch (error) {
       if (reportError) notice.set({ kind: "error", text: catalogErrorText(error) });
@@ -116,9 +131,45 @@ function AppWeb() {
     }
   };
 
+  // Restore the last browsed folder ("select a folder, then upload"), then
+  // keep every selection change bound to it across reloads.
+  effect(() => {
+    void Storage.getItem(LIBRARY_FOLDER_KEY)
+      .then((raw) => {
+        const id = Number.parseInt(raw ?? "", 10);
+        if (Number.isInteger(id) && id >= DEFAULT_FOLDER_ID) selectedFolderId.set(id);
+      })
+      .catch(() => {})
+      .finally(() => folderSelectionLoaded.set(true));
+  });
+  effect(() => {
+    if (!folderSelectionLoaded()) return;
+    void Storage.setItem(LIBRARY_FOLDER_KEY, String(selectedFolderId())).catch(() => {});
+  });
+
   /** The folder uploads land in: the selected one, or the implicit default. */
   const uploadTargetFolder = () =>
     selectedFolderId() === ALL_FILES_ID ? DEFAULT_FOLDER_ID : selectedFolderId();
+
+  /** Points the page address at `file` (null: the library) so it can be shared. */
+  const syncShareUrl = (file: string | null, history: "push" | "replace" = "push") => {
+    const current = UrlScheme.url();
+    if (!current || sharedFileFromUrl(current) === file) return;
+    const next = urlWithSharedFile(current, file);
+    if (next) UrlScheme.setUrl(next, { history });
+  };
+
+  /** A shared link naming a waveform that no longer exists lands on the library. */
+  const validateSharedFile = () => {
+    if (screen() !== "viewer" || filesError()) return;
+    const name = selectedName();
+    if (!name) return;
+    if (files().some((file) => file.name === name)) return;
+    selectedName.set(null);
+    screen.set("home");
+    syncShareUrl(null, "replace");
+    notice.set({ kind: "error", text: t("app.file.missing", { name }) });
+  };
 
   const loadFiles = async (silent = false) => {
     if (!silent) filesLoading.set(true);
@@ -133,6 +184,7 @@ function AppWeb() {
         })),
       );
       filesError.set(null);
+      validateSharedFile();
       // Discover new captures into the folder catalog (assignments preserved).
       void runCatalog({ op: "sync", names: remote.map((file) => file.name) }, false);
     } catch (error) {
@@ -172,6 +224,25 @@ function AppWeb() {
       })
       .catch(() => {});
     void loadFiles();
+  });
+
+  // Browser back/forward or an edited address moves between the library and
+  // the waveform named by `?file=`.
+  effect(() => {
+    return UrlScheme.on("change", (change) => {
+      const name = sharedFileFromUrl(change.url);
+      if (name) {
+        if (selectedName() !== name || screen() !== "viewer") {
+          selectedName.set(name);
+          screen.set("viewer");
+        }
+        void loadFiles(true);
+      } else if (screen() !== "home") {
+        screen.set("home");
+        selectedName.set(null);
+        void loadFiles(true);
+      }
+    });
   });
 
   const persistFileMeta = (next: Record<string, WaveFileMeta>) => {
@@ -638,10 +709,13 @@ function AppWeb() {
   const openFile = (file: WaveformFile) => {
     selectedName.set(file.name);
     screen.set("viewer");
+    syncShareUrl(file.name, "push");
   };
 
   const backHome = () => {
     screen.set("home");
+    selectedName.set(null);
+    syncShareUrl(null, "push");
     void loadFiles();
   };
 
@@ -684,7 +758,10 @@ function AppWeb() {
 
   return (
     <View style={{ flex: 1, height: "100%" }} class="bg-background">
-      <Head title="Waveform Viewer Web" lang="zh-CN" />
+      <Head
+        title={selectedName() ? `${selectedName()} · Waveform Viewer Web` : "Waveform Viewer Web"}
+        lang="zh-CN"
+      />
       <If
         when={screen() === "viewer" && selectedName() !== null}
         else={
@@ -725,6 +802,8 @@ function AppWeb() {
             onRetryBuild={(task) => void retryBuild(task)}
             onDismissBuild={(task) => dismissBuild(task)}
             onOpenSop={() => screen.set("sop")}
+            desktopDownloadUrl={desktopDownloadUrl()}
+            onDropFiles={dropWaveformFiles}
           />
           </View>
             }

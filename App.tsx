@@ -1,5 +1,5 @@
 import { effect, mount, Picker, signal, Storage, Text, View } from "nsh";
-import { Window } from "nsh/desktop";
+import { Application, Window } from "nsh/desktop";
 import { exists, mkdir, readdir, rename, stat, unlink } from "fs/promises";
 import { homedir } from "os";
 import { basename, isAbsolute, join } from "path";
@@ -29,6 +29,7 @@ installNativeWaveBackend();
 
 const STORAGE_DIR_KEY = "waveform-storage-dir";
 const FILE_META_KEY = "waveform-file-meta";
+const LIBRARY_FOLDER_KEY = "waveform-library-folder";
 const WAVE_CACHE_DIR = ".waveforms";
 const DEFAULT_STORAGE_DIR = (() => {
   try {
@@ -59,6 +60,8 @@ const WAVE_EXTENSIONS = [
   ".bin",
   ".hdr",
   ".wvf",
+  ".h5",
+  ".hdf5",
 ];
 const isWaveTextName = (name: string) => WAVE_EXTENSIONS.some((ext) => name.toLowerCase().endsWith(ext));
 
@@ -82,6 +85,7 @@ function App() {
   const storageSaving = signal(false);
   const catalog = signal<CatalogState>(EMPTY_CATALOG);
   const selectedFolderId = signal(ALL_FILES_ID);
+  const folderSelectionLoaded = signal(false);
 
   const runCatalog = async (command: CatalogCommand, reportError = true): Promise<CatalogState | null> => {
     const dir = storageDir();
@@ -91,6 +95,7 @@ function App() {
         JSON.parse(await WaveFiles.libraryFolders(dir, JSON.stringify(command))),
       );
       catalog.set(next);
+      ensureFolderSelection(next);
       return next;
     } catch (error) {
       if (reportError) notice.set({ kind: "error", text: catalogErrorText(error) });
@@ -105,6 +110,22 @@ function App() {
       selectedFolderId.set(ALL_FILES_ID);
     }
   };
+
+  // Restore the last browsed folder ("select a folder, then upload"), then
+  // keep every selection change bound to it across launches.
+  effect(() => {
+    void Storage.getItem(LIBRARY_FOLDER_KEY)
+      .then((raw) => {
+        const id = Number.parseInt(raw ?? "", 10);
+        if (Number.isInteger(id) && id >= DEFAULT_FOLDER_ID) selectedFolderId.set(id);
+      })
+      .catch(() => {})
+      .finally(() => folderSelectionLoaded.set(true));
+  });
+  effect(() => {
+    if (!folderSelectionLoaded()) return;
+    void Storage.setItem(LIBRARY_FOLDER_KEY, String(selectedFolderId())).catch(() => {});
+  });
 
   const loadFiles = async (dir: string, silent = false) => {
     if (!silent) filesLoading.set(true);
@@ -748,6 +769,7 @@ function App() {
                         onRetryBuild={(task) => void retryBuild(task)}
                         onDismissBuild={(task) => removeBuild(task.id)}
                         onOpenSop={() => screen.set("sop")}
+                        onDropFiles={dropWaveformFiles}
                       />
                           </View>
                         }
@@ -805,6 +827,10 @@ function App() {
     </View>
   );
 }
+
+// Closing the window quits the app on every platform; macOS otherwise keeps
+// the app running in the Dock after its last window closes.
+Application.setQuitMode("lastWindowClosed");
 
 mount(() => (
   <Window id="main" defaultSize={{ width: 1080, height: 820 }}>

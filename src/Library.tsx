@@ -1,4 +1,4 @@
-import { computed, createMotion, effect, Image, locale, motions, Scroll, signal, Storage, Text, token, View } from "nsh";
+import { computed, createMotion, Image, locale, motions, Scroll, signal, Text, token, View } from "nsh";
 import { Input, Link } from "nsh/base";
 import type { MenuItem } from "nsh/desktop";
 import appIcon from "../icon.svg";
@@ -20,9 +20,6 @@ import {
   isInsideFolder,
   type CatalogState,
 } from "./libraryFolders";
-
-const REPO_URL = "https://github.com/weiwangfds/waveform-viewer";
-const STAR_PROMPT_KEY = "star-prompt-dismissed";
 
 export interface WaveformFile {
   name: string;
@@ -84,6 +81,15 @@ export function formatSpeed(bytesPerSecond: number): string {
   return `${Math.round(bytesPerSecond)} B/s`;
 }
 
+/** Case-insensitive search across the file name, its tags and its remark. */
+function matchesSearch(file: WaveformFile, query: string): boolean {
+  if (file.name.toLowerCase().includes(query)) return true;
+  const meta = file.meta;
+  if (!meta) return false;
+  if (meta.remark.toLowerCase().includes(query)) return true;
+  return meta.tags.some((tag) => tag.toLowerCase().includes(query));
+}
+
 
 export interface WaveLibraryProps {
   storageDir: string;
@@ -106,6 +112,10 @@ export interface WaveLibraryProps {
   onRetryBuild: (task: BuildTask) => void;
   onDismissBuild: (task: BuildTask) => void;
   onOpenSop?: () => void;
+  /** Desktop download page URL; shown in the header when the host sets it (web deploys). */
+  desktopDownloadUrl?: string;
+  /** OS file-manager drop landing on the upload card; the host imports the files. */
+  onDropFiles?: (event: { uris: string[]; files: { name: string; size: number; status: string; file: unknown }[] }) => void;
   /** Folder catalog and its mutations; absent callers keep the flat list. */
   catalog?: CatalogState;
   selectedFolderId?: number;
@@ -165,7 +175,9 @@ export function WaveLibrary(props: WaveLibraryProps) {
   const remarkDraft = signal("");
   const tagsDraft = signal("");
   const confirmDelete = signal<string | null>(null);
-  const starPromptDismissed = signal(true);
+  const searchDraft = signal("");
+  // Visual feedback while an OS file drag hovers over the upload card.
+  const dropZoneActive = signal(false);
   // Folder tree state; the panel only renders when the host wires a catalog.
   // props are reactive getters read once per run: derive render values with
   // `computed` so catalog and selection changes flow into the tree.
@@ -304,24 +316,20 @@ export function WaveLibrary(props: WaveLibraryProps) {
     });
     openContextMenu(items, at);
   };
-  effect(() => {
-    void Storage.getItem(STAR_PROMPT_KEY)
-      .then((raw) => {
-        starPromptDismissed.set(raw === "1");
-      })
-      .catch(() => {});
+  const searchQuery = () => searchDraft().trim().toLowerCase();
+  const searching = () => searchQuery() !== "";
+  // Visible rows: searching sweeps every file in the library; otherwise the
+  // list shows everything under "All files" or one folder's members.
+  const visibleFiles = computed(() => {
+    const query = searchQuery();
+    if (query) {
+      return props.files.filter((file) => matchesSearch(file, query));
+    }
+    if (folderPanel && selectedFolder() !== ALL_FILES_ID) {
+      return props.files.filter((file) => folderOf(catalog(), file.name) === selectedFolder());
+    }
+    return props.files;
   });
-  const dismissStarPrompt = () => {
-    starPromptDismissed.set(true);
-    void Storage.setItem(STAR_PROMPT_KEY, "1").catch(() => {});
-  };
-  const showStarPrompt = () => !starPromptDismissed() && props.files.length > 0;
-  // Visible rows: everything under "All files", or one folder's members.
-  const visibleFiles = computed(() =>
-    folderPanel && selectedFolder() !== ALL_FILES_ID
-      ? props.files.filter((file) => folderOf(catalog(), file.name) === selectedFolder())
-      : props.files,
-  );
   const folderRows = computed(() => flattenFolderTree(catalog().folders, collapsedFolders()));
   const fileCounts = computed(() => folderCounts(catalog(), props.files.map((file) => file.name)));
   const selectedFolderName = computed(() => {
@@ -329,6 +337,12 @@ export function WaveLibrary(props: WaveLibraryProps) {
     if (selected === ALL_FILES_ID) return "";
     if (selected === DEFAULT_FOLDER_ID) return t("library.folderDefault");
     return catalog().folders.find((folder) => folder.id === selected)?.name ?? "";
+  });
+  // The folder uploads land in: the selected one, or the implicit default.
+  const uploadTargetName = computed(() => {
+    const selected = selectedFolder();
+    if (selected === ALL_FILES_ID) return t("library.folderDefault");
+    return catalog().folders.find((folder) => folder.id === selected)?.name ?? t("library.folderDefault");
   });
   return (
     <View testID="home-screen" class="bg-background" style={{ ...motion.style, flex: 1 }}>
@@ -378,101 +392,37 @@ export function WaveLibrary(props: WaveLibraryProps) {
                 </Text>
               </View>
             </If>
-            <Link
-              href={REPO_URL}
-              accessibilityLabel={t("library.githubLabel")}
-              title={t("library.githubLabel")}
-              class="border border-border bg-muted/60"
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 5,
-                paddingLeft: 9,
-                paddingRight: 9,
-                paddingTop: 6,
-                paddingBottom: 6,
-                borderRadius: 10,
-                cursor: "pointer",
-              }}
-              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.1)" }}
-              activeStyle={{ opacity: 0.75, transform: "scale(0.97)" }}
-            >
-              <Icon name="star" size={13} />
-              <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "700" }}>
-                GitHub
-              </Text>
-            </Link>
+            <If when={props.desktopDownloadUrl !== undefined}>
+              <Link
+                href={props.desktopDownloadUrl}
+                accessibilityLabel={t("library.downloadDesktopLabel")}
+                title={t("library.downloadDesktopLabel")}
+                testID="download-desktop"
+                class="border border-border bg-muted/60"
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 5,
+                  paddingLeft: 9,
+                  paddingRight: 9,
+                  paddingTop: 6,
+                  paddingBottom: 6,
+                  borderRadius: 10,
+                  cursor: "pointer",
+                }}
+                hoverStyle={{ backgroundColor: "rgba(127,127,127,0.1)" }}
+                activeStyle={{ opacity: 0.75, transform: "scale(0.97)" }}
+              >
+                <Icon name="download" size={13} />
+                <Text class="text-muted-foreground" style={{ fontSize: 11, fontWeight: "700" }}>
+                  {t("library.downloadDesktop")}
+                </Text>
+              </Link>
+            </If>
             <LanguageToggle />
             <ThemeToggle />
           </View>
         </View>
-
-        <If when={showStarPrompt()}>
-          <View
-            testID="star-prompt"
-            class="bg-card border border-border"
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 12,
-              paddingLeft: 12,
-              paddingRight: 12,
-              paddingTop: 10,
-              paddingBottom: 10,
-              borderRadius: 12,
-              flexWrap: "wrap",
-            }}
-          >
-            <View
-              class="bg-accent border border-border"
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 9,
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <Icon name="star" size={17} />
-            </View>
-            <Text class="text-foreground" style={{ fontSize: 12, flex: 1, minWidth: 200 }}>
-              {t("library.starPrompt")}
-            </Text>
-            <Link
-              href={REPO_URL}
-              onPress={() => dismissStarPrompt()}
-              class="bg-primary"
-              style={{
-                ...primaryButton,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 5,
-                cursor: "pointer",
-              }}
-              hoverStyle={{ opacity: 0.9 }}
-              activeStyle={{ opacity: 0.8, transform: "scale(0.97)" }}
-            >
-              <Icon name="star" size={13} color="inverse" />
-              <Text class="text-primary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                {t("library.starAction")}
-              </Text>
-            </Link>
-            <View
-              role="button"
-              accessibilityLabel={t("library.starLater")}
-              tooltip={<Hint label={t("library.starLater")} />}
-              onPress={dismissStarPrompt}
-              class="bg-secondary border border-border"
-              style={{ ...smallButton, cursor: "pointer" }}
-              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
-              activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
-            >
-              <Text class="text-secondary-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                {t("library.starLater")}
-              </Text>
-            </View>
-          </View>
-        </If>
 
         <If when={!props.hideStorage}>
           <View
@@ -532,7 +482,14 @@ export function WaveLibrary(props: WaveLibraryProps) {
         </If>
 
         <View
-          class="bg-card border border-border"
+          testID="upload-drop-zone"
+          class={dropZoneActive() ? "bg-primary/10 border border-primary" : "bg-card border border-border"}
+          onFileDragEnter={() => dropZoneActive.set(true)}
+          onFileDragLeave={() => dropZoneActive.set(false)}
+          onFileDrop={(e) => {
+            dropZoneActive.set(false);
+            props.onDropFiles?.(e);
+          }}
           style={{
             flexDirection: "row",
             alignItems: "center",
@@ -540,6 +497,9 @@ export function WaveLibrary(props: WaveLibraryProps) {
             padding: 12,
             borderRadius: 12,
             flexWrap: "wrap",
+            transitionProperty: "background-color, border-color",
+            transitionDuration: 120,
+            transitionTimingFunction: "ease-out",
           }}
         >
           <View
@@ -563,8 +523,18 @@ export function WaveLibrary(props: WaveLibraryProps) {
             <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
               {t("library.uploadHint")}
             </Text>
+            <Text testID="upload-drop-hint" class="text-muted-foreground" style={{ fontSize: 11 }}>
+              {t("library.dropHint")}
+            </Text>
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text
+              testID="upload-target-hint"
+              class="text-muted-foreground"
+              style={{ fontSize: 11, fontVariant: ["tabular-nums"] }}
+            >
+              {t("library.uploadTarget", { folder: uploadTargetName() })}
+            </Text>
             <View
               role="button"
               testID="upload-wave"
@@ -1019,7 +989,7 @@ export function WaveLibrary(props: WaveLibraryProps) {
               <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
                 {t("library.filesTitle")}
               </Text>
-              <If when={selectedFolderName() !== ""}>
+              <If when={!searching() && selectedFolderName() !== ""}>
                 <Text
                   testID="library-folder-breadcrumb"
                   class="text-muted-foreground"
@@ -1042,6 +1012,41 @@ export function WaveLibrary(props: WaveLibraryProps) {
                   {visibleFiles().length}
                 </Text>
               </View>
+            </View>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <Icon name="search" size={13} color="muted" />
+              <Input
+                testID="library-search-input"
+                accessibilityLabel={t("library.searchPlaceholder")}
+                class="text-foreground border border-border bg-background"
+                value={searchDraft()}
+                maxLength={120}
+                placeholder={t("library.searchPlaceholder")}
+                onChange={(e) => searchDraft.set(e.value)}
+                style={{
+                  width: 190,
+                  height: 28,
+                  paddingLeft: 9,
+                  paddingRight: 9,
+                  fontSize: 12,
+                  borderRadius: 8,
+                }}
+              />
+              <If when={searching()}>
+                <View
+                  role="button"
+                  testID="library-search-clear"
+                  accessibilityLabel={t("library.searchClear")}
+                  tooltip={<Hint label={t("library.searchClear")} />}
+                  onPress={() => searchDraft.set("")}
+                  class="bg-secondary border border-border"
+                  style={{ ...iconAction, width: 24, height: 24 }}
+                  hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                  activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                >
+                  <Icon name="close" size={12} color="muted" />
+                </View>
+              </If>
             </View>
           </View>
 
@@ -1086,12 +1091,12 @@ export function WaveLibrary(props: WaveLibraryProps) {
             </View>
           ) : visibleFiles().length === 0 ? (
             <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24, gap: 7 }}>
-              <Icon name="folder" size={40} color="muted" />
+              <Icon name={searching() ? "search" : "folder"} size={40} color="muted" />
               <Text class="text-card-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
-                {t("library.folderEmpty")}
+                {searching() ? t("library.searchEmpty") : t("library.folderEmpty")}
               </Text>
               <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                {t("library.folderEmptyHint")}
+                {searching() ? t("library.searchEmptyHint") : t("library.folderEmptyHint")}
               </Text>
             </View>
           ) : (
@@ -1247,6 +1252,13 @@ export function WaveLibrary(props: WaveLibraryProps) {
                     const meta = item.meta;
                     const tags = meta?.tags ?? [];
                     const remark = meta?.remark ?? "";
+                    const fileFolderId = folderOf(catalog(), item.name);
+                    const fileFolderName =
+                      fileFolderId === DEFAULT_FOLDER_ID
+                        ? t("library.folderDefault")
+                        : (catalog().folders.find((folder) => folder.id === fileFolderId)?.name ?? "");
+                    const showFolderChip =
+                      folderPanel && fileFolderName !== "" && (searching() || selectedFolder() === ALL_FILES_ID);
                     const closeEditors = () => {
                       editingName.set(null);
                       editingMeta.set(null);
@@ -1336,6 +1348,37 @@ export function WaveLibrary(props: WaveLibraryProps) {
                               justifyContent: "flex-end",
                             }}
                           >
+                            <If when={showFolderChip}>
+                              <View
+                                role="button"
+                                testID={`wave-file-folder-${item.name}`}
+                                accessibilityLabel={fileFolderName}
+                                tooltip={<Hint label={fileFolderName} />}
+                                onPress={() => {
+                                  searchDraft.set("");
+                                  props.onSelectFolder?.(fileFolderId);
+                                }}
+                                class="bg-secondary border border-border"
+                                style={{
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  gap: 4,
+                                  paddingLeft: 7,
+                                  paddingRight: 8,
+                                  paddingTop: 4,
+                                  paddingBottom: 4,
+                                  borderRadius: 999,
+                                  cursor: "pointer",
+                                }}
+                                hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+                                activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                              >
+                                <Icon name="folder" size={11} color="muted" />
+                                <Text class="text-secondary-foreground" style={{ fontSize: 10, fontWeight: "600" }}>
+                                  {fileFolderName}
+                                </Text>
+                              </View>
+                            </If>
                             <View
                               role="button"
                               testID={`wave-rename-${item.name}`}

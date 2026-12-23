@@ -19,7 +19,13 @@ export function Chip(props: { id: string; title: string; selected?: boolean; run
 export const chipRow = { flexDirection: "row" as const, alignItems: "center" as const, gap: 4, flexWrap: "wrap" as const };
 export const small = { fontSize: 11, color: token("muted-foreground") };
 export function settingsText(s: MeasurementSettings) {
-  return s.levels.join(" / ") + (s.absolute ? " V" : "%") + (s.hysteresis ? " · H " + s.hysteresis + (s.absolute ? " V" : "%") : "");
+  const suffix = s.absolute ? " V" : "%";
+  const fixed3 = (value: number) => (Number.isFinite(value) ? value.toFixed(3) : "—");
+  return (
+    s.levels.map(fixed3).join(" / ") +
+    suffix +
+    (s.hysteresis ? " · H " + fixed3(s.hysteresis) + suffix : "")
+  );
 }
 
 export function ThresholdEditor(props: { settings: Signal<MeasurementSettings>; close: () => void }) {

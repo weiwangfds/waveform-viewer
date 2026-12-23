@@ -1,4 +1,4 @@
-import { colorScheme, computed, createMotion, effect, LayoutAnimation, motions, signal, Storage, Text, token, View } from "nsh";
+import { colorScheme, computed, createMotion, effect, keymap, LayoutAnimation, motions, signal, Storage, Text, token, View } from "nsh";
 import { Input } from "nsh/base";
 import type { MenuItem } from "nsh/desktop";
 import { t } from "nsh/i18n";
@@ -9,6 +9,7 @@ import { LanguageToggle, defaultChannelName, localizeChannelName } from "./i18n"
 import { Hint, Icon } from "./ui/Icon";
 import {
   MATH_CHANNELS,
+  applyChannelSkews,
   applyMathSlot,
   applyReference,
   channelColor,
@@ -40,6 +41,13 @@ import {
   serializeManualRanges,
   type ManualRanges,
 } from "./scope/rangeSettings";
+import {
+  formatSkew,
+  parseSkewText,
+  skewInputText,
+  skewList,
+  type ChannelSkews,
+} from "./scope/skew";
 import {
   activeWeightSum,
   countMergeGroups,
@@ -84,6 +92,11 @@ export function WaveformViewer(props: {
   const manualRanges = signal<ManualRanges>({});
   let rangeLoadSeq = 0;
   let rangesTouched = false;
+  // Per-channel time skews in µs for the current viewer window only.
+  const skews = signal<ChannelSkews>({});
+  const skewEditing = signal<number | null>(null);
+  const skewDraft = signal("");
+  const skewError = signal("");
   const statsOpen = signal(false);
   const spectrumOpen = signal(false);
   const reportOpen = signal(false);
@@ -297,6 +310,7 @@ export function WaveformViewer(props: {
     if (nextConfig.enabled !== previous.enabled) {
       setVirtualLane(channel, nextConfig.enabled);
     }
+    if (!nextConfig.enabled && (skews()[channel] ?? 0) !== 0) setChannelSkew(channel, 0);
     applyMathSlot(slot, nextConfig);
     refreshVirtual(next, referenceState());
   };
@@ -305,9 +319,11 @@ export function WaveformViewer(props: {
     const previous = referenceState();
     referenceState.set(next);
     applyReference(next);
+    const channel = refChannelIndex(channelCount());
     if (next.enabled !== previous.enabled) {
-      setVirtualLane(refChannelIndex(channelCount()), next.enabled);
+      setVirtualLane(channel, next.enabled);
     }
+    if (!next.enabled && (skews()[channel] ?? 0) !== 0) setChannelSkew(channel, 0);
     refreshVirtual(mathSlots(), next);
   };
 
@@ -393,6 +409,56 @@ export function WaveformViewer(props: {
     void Storage.setItem(rangeStorageKey(props.path), serializeManualRanges(next)).catch(() => {});
   };
 
+  const setSkews = (next: ChannelSkews) => {
+    skews.set(next);
+    applyChannelSkews(skewList(next));
+  };
+
+  const setChannelSkew = (index: number, skewUs: number) => {
+    const next: ChannelSkews = { ...skews() };
+    if (skewUs === 0) delete next[index];
+    else next[index] = skewUs;
+    setSkews(next);
+  };
+
+  const startSkewEdit = (index: number) => {
+    skewEditing.set(index);
+    skewDraft.set(skewInputText(skews()[index] ?? 0));
+    skewError.set("");
+  };
+
+  const commitSkewEdit = () => {
+    const index = skewEditing();
+    if (index === null) return;
+    const text = skewDraft().trim();
+    if (text === "") {
+      skewEditing.set(null);
+      skewError.set("");
+      setChannelSkew(index, 0);
+      return;
+    }
+    const value = parseSkewText(text);
+    if (value === null) {
+      skewError.set(t("viewer.skewInvalid"));
+      return;
+    }
+    skewEditing.set(null);
+    skewError.set("");
+    setChannelSkew(index, value);
+  };
+
+  const cancelSkewEdit = () => {
+    skewEditing.set(null);
+    skewError.set("");
+  };
+
+  // A focused input keeps Escape for itself (it blurs), so bind it while the
+  // skew editor is open.
+  effect(() => {
+    if (skewEditing() === null) return;
+    return keymap.bind("escape", () => cancelSkewEdit(), { when: "always" });
+  });
+
   const toggleMergeMode = () => {
     if (mergeMode()) {
       cancelMerge();
@@ -424,20 +490,28 @@ export function WaveformViewer(props: {
   const openChannelMenu = (index: number, at: { x: number; y: number }) => {
     const current = groups();
     const group = current.find((g) => g.includes(index)) ?? [];
-    const items: MenuItem[] = [];
     const count = channelCount();
+    const skewItems: MenuItem[] = [
+      { label: t("viewer.setSkew"), onSelect: () => startSkewEdit(index) },
+    ];
+    if ((skews()[index] ?? 0) !== 0) {
+      skewItems.push({ label: t("viewer.clearSkew"), onSelect: () => setChannelSkew(index, 0) });
+    }
+    const mergeItems: MenuItem[] = [];
     for (const j of channelIds(count)) {
       if (j === index || group.includes(j)) continue;
       if (j >= count && !virtualActive(j)) continue;
-      items.push({
+      mergeItems.push({
         label: t("viewer.mergeWith", { channel: channelLabel(j, count) }),
         onSelect: () => mergeChannels(index, j),
       });
     }
     if (group.length > 1) {
-      if (items.length) items.push({ type: "separator" });
-      items.push({ label: t("viewer.unmerge"), onSelect: () => splitChannel(index) });
+      mergeItems.push({ label: t("viewer.unmerge"), onSelect: () => splitChannel(index) });
     }
+    const items: MenuItem[] = [...skewItems];
+    if (skewItems.length && mergeItems.length) items.push({ type: "separator" });
+    items.push(...mergeItems);
     if (items.length) openContextMenu(items, at);
   };
 
@@ -992,6 +1066,44 @@ export function WaveformViewer(props: {
                       {displayChannelNames()[idx] ?? defaultChannelName(idx, channelCount())}
                     </Text>
                   </View>
+                  <If when={(skews()[idx] ?? 0) !== 0}>
+                    <View
+                      role="button"
+                      testID={`channel-skew-${idx}`}
+                      accessibilityLabel={t("viewer.skewLabel", {
+                        channel: ch.label,
+                        value: formatSkew(skews()[idx] ?? 0),
+                      })}
+                      tooltip={<Hint label={t("viewer.editSkew")} />}
+                      onPress={() => startSkewEdit(idx)}
+                      style={{
+                        marginLeft: 2,
+                        paddingLeft: 7,
+                        paddingRight: 7,
+                        paddingTop: 4,
+                        paddingBottom: 4,
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: "rgba(59,130,246,0.32)",
+                        backgroundColor: "rgba(59,130,246,0.10)",
+                        cursor: "pointer",
+                      }}
+                      hoverStyle={{ backgroundColor: "rgba(59,130,246,0.18)" }}
+                      activeStyle={{ opacity: 0.72, transform: "scale(0.97)" }}
+                    >
+                      <Text
+                        class="text-foreground"
+                        style={{
+                          fontSize: 10,
+                          fontWeight: "600",
+                          fontVariant: ["tabular-nums"],
+                          color: token("foreground"),
+                        }}
+                      >
+                        {formatSkew(skews()[idx] ?? 0)}
+                      </Text>
+                    </View>
+                  </If>
                 </View>
               );
             }}
@@ -1226,6 +1338,112 @@ export function WaveformViewer(props: {
           </View>
         </If>
 
+        <If when={skewEditing() !== null}>
+          <View
+            testID="channel-skew-editor"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              alignSelf: "flex-start",
+              flexWrap: "wrap",
+              gap: 9,
+              paddingLeft: 12,
+              paddingRight: 12,
+              paddingTop: 8,
+              paddingBottom: 8,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: "rgba(59,130,246,0.28)",
+              backgroundColor: "rgba(59,130,246,0.06)",
+            }}
+          >
+            <View
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: 4,
+                backgroundColor: channelInk(skewEditing() ?? 0),
+              }}
+            />
+            <Text testID="channel-skew-editor-label" class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
+              {t("viewer.skewEditor", { channel: channelLabel(skewEditing() ?? 0, channelCount()) })}
+            </Text>
+            <Input
+              testID="channel-skew-input"
+              class="text-foreground"
+              value={skewDraft()}
+              autoFocus
+              selectTextOnFocus
+              maxLength={32}
+              placeholder={t("viewer.skewPlaceholder")}
+              onChange={(e) => {
+                skewDraft.set(e.value);
+                skewError.set("");
+              }}
+              onSubmit={() => commitSkewEdit()}
+              style={{
+                width: 120,
+                height: 30,
+                paddingLeft: 9,
+                paddingRight: 9,
+                fontSize: 12,
+                borderRadius: 7,
+                borderWidth: 1,
+                borderColor: skewError() ? "rgba(220,38,38,0.45)" : "rgba(59,130,246,0.38)",
+                backgroundColor: "rgba(127,127,127,0.06)",
+              }}
+            />
+            <Text testID="channel-skew-hint" class="text-muted-foreground" style={{ fontSize: 11 }}>
+              {t("viewer.skewHint")}
+            </Text>
+            <If when={skewError() !== ""}>
+              <Text testID="channel-skew-error" class="text-destructive" style={{ fontSize: 11, color: token("destructive") }}>
+                {skewError()}
+              </Text>
+            </If>
+            <View
+              role="button"
+              testID="channel-skew-save"
+              accessibilityLabel={t("common.save")}
+              onPress={commitSkewEdit}
+              style={{
+                paddingLeft: 12,
+                paddingRight: 12,
+                paddingTop: 6,
+                paddingBottom: 6,
+                borderRadius: 7,
+                cursor: "pointer",
+                backgroundColor: "#3b82f6",
+              }}
+              hoverStyle={{ opacity: 0.88 }}
+              activeStyle={{ transform: "scale(0.97)" }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: "600", color: "#ffffff" }}>{t("common.save")}</Text>
+            </View>
+            <View
+              role="button"
+              testID="channel-skew-cancel"
+              accessibilityLabel={t("common.cancel")}
+              onPress={cancelSkewEdit}
+              style={{
+                paddingLeft: 12,
+                paddingRight: 12,
+                paddingTop: 6,
+                paddingBottom: 6,
+                borderRadius: 7,
+                borderWidth: 1,
+                borderColor: "rgba(127,127,127,0.2)",
+                cursor: "pointer",
+                backgroundColor: "rgba(127,127,127,0.06)",
+              }}
+              hoverStyle={{ backgroundColor: "rgba(127,127,127,0.14)" }}
+              activeStyle={{ transform: "scale(0.97)" }}
+            >
+              <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>{t("common.cancel")}</Text>
+            </View>
+          </View>
+        </If>
+
         <If
           when={meta()}
           else={
@@ -1270,6 +1488,7 @@ export function WaveformViewer(props: {
             onReferenceChange={updateReference}
             manualRanges={manualRanges}
             onManualRangesChange={setManualRanges}
+            skews={skews}
           />
         </If>
         <ContextMenuHost />

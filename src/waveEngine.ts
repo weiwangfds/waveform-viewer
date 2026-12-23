@@ -23,6 +23,7 @@ export interface WaveEngine {
   prefetch(options: number[]): Promise<void>;
   setMathChannel(slot: number, enabled: number, op: number, a: number, b: number): void;
   setReference(enabled: number, path: string, channel: number): void;
+  setSkews(skews: number[]): void;
   dispose(): void;
 }
 

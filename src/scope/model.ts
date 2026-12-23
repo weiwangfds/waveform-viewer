@@ -1,4 +1,4 @@
-import { store, type DatasetMeta } from "../scopeData";
+import { skewForChannel, store, type DatasetMeta } from "../scopeData";
 import { GUTTER, MIN_CHANNEL_ROW_HEIGHT, MIN_LANE_HEIGHT } from "./constants";
 import { laneRangeKey, type ManualRanges } from "./rangeSettings";
 import type { LaneEntry, PlotRange } from "./types";
@@ -70,8 +70,9 @@ export function makePlotRange(min: number, max: number): PlotRange {
 function visibleExtent(channel: number, x0: number, x1: number, m: DatasetMeta): [number, number] {
   const len = store.length();
   if (len > 0) {
-    let i0 = store.lowerBound(x0);
-    let i1 = store.upperBound(x1);
+    const skew = skewForChannel(channel);
+    let i0 = store.lowerBound(x0 - skew);
+    let i1 = store.upperBound(x1 - skew);
     if (i0 > 0) i0--;
     if (i1 < len) i1++;
     if (i1 <= i0) {

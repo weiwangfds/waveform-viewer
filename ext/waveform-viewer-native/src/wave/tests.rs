@@ -55,6 +55,7 @@ const CHANNELS: usize = 7;
             header: opened.header,
             chunks: opened.chunks,
             math: [None; MATH_CHANNELS],
+            skews: Vec::new(),
             reference: None,
             reference_data: None,
             time_cache: LruCache::new(TIME_CHUNK_CACHE),
@@ -172,6 +173,7 @@ const CHANNELS: usize = 7;
             header: opened.header,
             chunks: opened.chunks,
             math: [None; MATH_CHANNELS],
+            skews: Vec::new(),
             reference: None,
             reference_data: None,
             time_cache: LruCache::new(TIME_CHUNK_CACHE),
@@ -232,6 +234,7 @@ const CHANNELS: usize = 7;
             header: opened.header,
             chunks: opened.chunks,
             math: [None; MATH_CHANNELS],
+            skews: Vec::new(),
             reference: None,
             reference_data: None,
             time_cache: LruCache::new(TIME_CHUNK_CACHE),
@@ -933,6 +936,101 @@ const CHANNELS: usize = 7;
         let _ = fs::remove_file(ref_wfm);
         let _ = fs::remove_file(ref2_csv);
         let _ = fs::remove_file(ref2_wfm);
+    }
+
+    #[test]
+    fn math_channels_resample_skewed_operands() {
+        let csv = temp_file("math-skew.csv");
+        let wfm = temp_file("math-skew.wfm");
+        // Row i sits at i µs: CH0 = i, CH1 = 10·i.
+        write_function_csv(&csv, 20, 1e-6, |i| {
+            let mut values = [0.0; CHANNELS];
+            values[0] = i as f64;
+            values[1] = 10.0 * i as f64;
+            values
+        });
+        convert_csv_file(csv.to_string_lossy().as_ref(), wfm.to_string_lossy().as_ref()).unwrap();
+        let mut wave = open_test_wave(&wfm);
+        // M = CH0 - CH1 at channel index 7.
+        wave.set_math_channel(0.0, 1.0, 1.0, 0.0, 1.0);
+        assert!((wave.y(7.0, 5.0) - (-45.0)).abs() < 1e-4);
+        assert!((wave.y(1.0, 5.0) - 50.0).abs() < 1e-4);
+
+        // CH1 skewed +1 µs: M(t) = CH0(t) - CH1(t - 1) = t - 10(t - 1) = 10 - 9t.
+        let mut skews = vec![0.0; 9];
+        skews[1] = 1.0;
+        wave.set_skews(skews);
+        assert!((wave.y(7.0, 5.0) - (-35.0)).abs() < 1e-4);
+        // Physical values stay unskewed in Rust; the viewer shifts their view.
+        assert!((wave.y(1.0, 5.0) - 50.0).abs() < 1e-4);
+        // Row 0 clamps CH1 at its first sample: 0 - 0 = 0.
+        let rows = wave.channel_values(0, 7, 0, 5).unwrap();
+        for (i, expected) in [0.0, 1.0, -8.0, -17.0, -26.0].iter().enumerate() {
+            assert!((f64::from(rows[i]) - expected).abs() < 1e-3, "row {i}: {}", rows[i]);
+        }
+        // Fractional skew interpolates between samples: CH1(1.5 µs) = 15.
+        let mut half = vec![0.0; 9];
+        half[1] = 0.5;
+        wave.set_skews(half);
+        assert!((wave.y(7.0, 2.0) - (-13.0)).abs() < 1e-4);
+        let rows = wave.channel_values(0, 7, 2, 3).unwrap();
+        assert!((f64::from(rows[0]) - (-13.0)).abs() < 1e-3);
+
+        // Clearing the skews restores the raw alignment.
+        wave.set_skews(Vec::new());
+        assert!((wave.y(7.0, 5.0) - (-45.0)).abs() < 1e-4);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+    }
+
+    #[test]
+    fn math_reference_difference_uses_the_reference_skew() {
+        let csv = temp_file("math-ref-skew.csv");
+        let wfm = temp_file("math-ref-skew.wfm");
+        let ref_csv = temp_file("math-ref-skew-ref.csv");
+        let ref_wfm = temp_file("math-ref-skew-ref.wfm");
+        write_function_csv(&csv, 20, 1e-6, |i| {
+            let mut values = [0.0; CHANNELS];
+            values[0] = i as f64;
+            values
+        });
+        write_function_csv(&ref_csv, 20, 1e-6, |i| {
+            let mut values = [0.0; CHANNELS];
+            values[0] = i as f64;
+            values
+        });
+        convert_csv_file(csv.to_string_lossy().as_ref(), wfm.to_string_lossy().as_ref()).unwrap();
+        convert_csv_file(
+            ref_csv.to_string_lossy().as_ref(),
+            ref_wfm.to_string_lossy().as_ref(),
+        )
+        .unwrap();
+        let mut wave = open_test_wave(&wfm);
+        wave.set_reference(1.0, ref_wfm.to_string_lossy().into_owned(), 0.0);
+        // M = CH0 − REF at channel index 7.
+        wave.set_math(1.0, 7.0, 0.0, 0.0);
+        assert!(wave.y(7.0, 5.0).abs() < 1e-4);
+
+        // Reference channel 9 skewed +1 µs: M(t) = CH0(t) - REF(t - 1) = 1.
+        let mut skews = vec![0.0; 10];
+        skews[9] = 1.0;
+        wave.set_skews(skews);
+        assert!((wave.y(7.0, 5.0) - 1.0).abs() < 1e-4);
+        let rows = wave.channel_values(0, 7, 0, 4).unwrap();
+        for (i, expected) in [0.0, 1.0, 1.0, 1.0].iter().enumerate() {
+            assert!((f64::from(rows[i]) - expected).abs() < 1e-3, "row {i}: {}", rows[i]);
+        }
+
+        // Skewing CH0 equally keeps the difference at zero.
+        let mut skews = vec![0.0; 10];
+        skews[0] = 1.0;
+        skews[9] = 1.0;
+        wave.set_skews(skews);
+        assert!(wave.y(7.0, 5.0).abs() < 1e-4);
+        let _ = fs::remove_file(csv);
+        let _ = fs::remove_file(wfm);
+        let _ = fs::remove_file(ref_csv);
+        let _ = fs::remove_file(ref_wfm);
     }
 
     fn convert_text(name: &str, bytes: &[u8]) -> Result<(PathBuf, PathBuf), String> {

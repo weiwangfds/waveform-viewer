@@ -13,6 +13,7 @@ import {
   meta,
   prefetchView,
   sampleChannel,
+  skewForChannel,
   store,
   totalChannelCount,
   zoomRange,
@@ -80,6 +81,7 @@ import {
   type ManualRanges,
   type VoltageUnit,
 } from "./scope/rangeSettings";
+import { formatSkew, type ChannelSkews } from "./scope/skew";
 
 const FILL = { position: "absolute" as const, left: 0, top: 0, right: 0, bottom: 0 };
 
@@ -117,6 +119,7 @@ export interface ScopeChartProps {
   onReferenceChange: (next: ReferenceState) => void;
   manualRanges: Accessor<ManualRanges>;
   onManualRangesChange: (next: ManualRanges) => void;
+  skews: Accessor<ChannelSkews>;
 }
 
 type PlotGesture = "pan" | "box" | "seal" | "xLine" | "yLine" | "xArrow" | "yArrow";
@@ -1496,8 +1499,9 @@ export function ScopeChart(props: ScopeChartProps) {
       x1,
       sample: sampleChannel,
       extent: (channel, time, halfSpan) => {
-        const i0 = store.lowerBound(time - halfSpan);
-        const i1 = store.upperBound(time + halfSpan);
+        const skew = skewForChannel(channel);
+        const i0 = store.lowerBound(time - halfSpan - skew);
+        const i1 = store.upperBound(time + halfSpan - skew);
         if (!(i1 > i0)) return [NaN, NaN];
         return store.extent(channel, i0, i1);
       },
@@ -1741,7 +1745,12 @@ export function ScopeChart(props: ScopeChartProps) {
       const dy = Math.min(17, area.height / lane.length);
       lane.forEach((channel, i) => {
         cx.fillStyle = channelColor(channel, isDark(theme()));
-        const label = channelLabel(channel, channelCount()) + "  " + (props.channelNames()[channel] ?? "");
+        const skew = props.skews()[channel] ?? 0;
+        const label =
+          channelLabel(channel, channelCount()) +
+          "  " +
+          (props.channelNames()[channel] ?? "") +
+          (skew !== 0 ? `  ${formatSkew(skew)}` : "");
         cx.fillText(label, 10, area.top + area.height/2 + (i-(lane.length-1)/2)*dy, gutterWidth()-14);
       });
     });
@@ -1882,6 +1891,7 @@ export function ScopeChart(props: ScopeChartProps) {
                     <Each of={channels}>
                       {(channel) => {
                         const ink = () => channelColor(channel(), isDark(theme()));
+                        const skewText = () => formatSkew(props.skews()[channel()] ?? 0);
                         return (
                           <View
                             testID={`channel-label-${channel()}`}
@@ -1936,6 +1946,20 @@ export function ScopeChart(props: ScopeChartProps) {
                               >
                                 {props.channelNames()[channel()] ?? defaultChannelName(channel(), channelCount())}
                               </Text>
+                              <If when={skewText() !== ""}>
+                                <Text
+                                  testID={`lane-skew-${channel()}`}
+                                  class="text-muted-foreground"
+                                  style={{
+                                    fontSize: many ? 9 : 10,
+                                    fontWeight: "600",
+                                    color: token("muted-foreground"),
+                                    fontVariant: ["tabular-nums"],
+                                  }}
+                                >
+                                  {skewText()}
+                                </Text>
+                              </If>
                             </View>
                           </View>
                         );

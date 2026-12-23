@@ -51,6 +51,7 @@
 - 支持原生文件选择器，并在不可用时回退到内置文件选择器
 - 多通道分轨显示或合并叠加显示，通道数按导入数据自动识别（最多 64 通道），采用泰克风格配色顺序（黄、青、红、绿、橙、蓝、洋红），适配明暗主题并保持示波器风格迹线宽度
 - 拖动通道调整顺序、拖动分隔线调整轨道高度、重命名通道、隐藏或合并通道
+- 通道时移（skew）：在通道图例上右键（或点击时移徽标）可把该通道向左或向右移动指定时间（如 `5 ns`、`-1.5 us`，正值向右、负值向左）；时移仅在当前查看窗口生效（退出后清零），物理通道、数学通道与参考波形均可设置；数学通道会按各输入通道的时移重采样对齐，时移作用于波形绘制、悬停/中心读数、自动测量、FFT、直方图、辅助线吸附与报告导出
 - 滚轮缩放、拖动平移、框选放大、重置视图，以及按通道自动设置电压范围
 - 点击通道轨上方/下方的电压数字即可手动设定显示范围（回车或点击别处生效，Esc 取消，右键恢复自动）；手动范围缩放时保持不变、优先于自动量程，并按文件保存，合并的轨道同样可以设置，小信号不会再被拉伸占满整轨
 - 轨道标签和实时读数带电压单位，按范围大小自动选择：1 V 以下默认显示 mV，1 V 起显示 V，极小信号显示 µV；输入框里的数字按该轨道单位解释，也可以直接带单位输入（`5V`、`200mV`）
@@ -127,8 +128,9 @@
 | Siglent | `.bin` | 官方文档 Binary Format V0.1–V6.0，包含 V4.0 8/16 位与 zoom 记录；旧 SDS1000X/SDS2000X 平台格式会明确拒绝。 |
 | Rohde & Schwarz | `.bin` + `.Wfm.bin` | RTP/RTO/RTM XML 元数据与配对二进制数据；支持 int8/int16/float32/XY，单次采集。历史/多采集导出会明确拒绝。 |
 | Yokogawa | `.wfm`、`.hdr` + `.wvf` | 单文件 ASCII 头 `.wfm`（32 位浮点）与 DL/WE `.hdr` + `.wvf` TRACE/BLOCK 配对（有/无符号整数或浮点采样）。 |
+| HDF5 | `.h5`、`.hdf5` | Keysight InfiniiVision（`ChannelN/data` + `horizontal_interval`/`vertical_gain`/`vertical_offset`）、Keysight Infiniium（`Waveforms/Channel N/Channel NData` + `XInc`/`XOrg`/`YInc`/`YOrg`）以及通用布局（`time` 数据集 + 通道数据集）；支持分块及 gzip/shuffle 压缩数据集。逻辑/直方图通道与多采样率捕获会跳过或明确拒绝。 |
 
-暂不支持 `.xlsx`、`.mat`、`.psdata`、HDF5 及交互式列映射界面。详细规则、合成样例与验证说明见 [docs/measurements.md](docs/measurements.md)。如导入失败，欢迎通过 [格式反馈 Issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) 提供示波器型号与脱敏后的文件头/前几行。
+暂不支持 `.xlsx`、`.mat`、`.psdata` 及交互式列映射界面。详细规则、合成样例与验证说明见 [docs/measurements.md](docs/measurements.md)。如导入失败，欢迎通过 [格式反馈 Issue](https://github.com/weiwangfds/waveform-viewer/issues/new/choose) 提供示波器型号与脱敏后的文件头/前几行。
 
 格式依据：[Tektronix 官方 `tm_data_types`](https://github.com/tektronix/tm_data_types) 与官方 WFM 参考手册（`077-0220-11`）；[Keysight BIN 格式官方说明](https://helpfiles.keysight.com/csg/d9300a/Help/Infiniium-UG/Content/Topics/Files/BIN_File_Format.htm)、[wavebin](https://github.com/sam210723/wavebin) 与 [RigolWFM](https://github.com/scottprahl/RigolWFM)；[Siglent 二进制波形格式应用笔记](https://www.int.siglent.com/u_file/download/25_10_21/How%20to%20Extract%20Data%20from%20the%20Binary%20File(EN03B).pdf)；以及 [RigolWFM](https://github.com/scottprahl/RigolWFM) / [sigrok](https://sigrok.org/wiki/Input_output_formats) 中的格式描述。
 
@@ -158,9 +160,9 @@ docker build \
 
 GitHub Actions 中始终使用官方 `rust:1.98-bookworm` 和 `debian:bookworm-slim` 镜像进行完整构建。
 
-浏览器访问 `http://localhost:8080`，上传 CSV 或受支持的示波器捕获后可使用波形查看、自动测量、FFT、事件触发搜索、直方图、数学通道和参考波形等功能。数据和缓存保存在 `/data` 卷中。
+浏览器访问 `http://localhost:8080`，上传 CSV 或受支持的示波器捕获后可使用波形查看、自动测量、FFT、事件触发搜索、直方图、数学通道和参考波形等功能。数据和缓存保存在 `/data` 卷中。打开某个波形时页面地址会带上文件名（`/?file=capture.h5`），复制该链接即可直接分享并打开对应波形；浏览器前进/后退会在文件库与已打开的波形之间切换。
 
-上传采用浏览器分片、断点续传，并分别显示上传进度与解析进度。后端配置在 `config/web.toml`（或用 `WAVEFORM_CONFIG` 指定）：`WAVEFORM_DATA_DIR`、`WAVEFORM_UPLOAD_DIR`、`WAVEFORM_CHUNK_SIZE`、`WAVEFORM_MAX_UPLOAD_BYTES`、`WAVEFORM_MAX_CONCURRENT_UPLOADS`、`WAVEFORM_MAX_CONCURRENT_CONVERSIONS`、`WAVEFORM_MAX_CONCURRENT_QUERIES`。默认限制并发分片写入、解析转换和查询任务，避免多用户同时上传/缩放拖垮后端；`max_upload_bytes = 0` 表示不限制大小。
+上传采用浏览器分片、断点续传，并分别显示上传进度与解析进度。后端配置在 `config/web.toml`（或用 `WAVEFORM_CONFIG` 指定）：`WAVEFORM_DATA_DIR`、`WAVEFORM_UPLOAD_DIR`、`WAVEFORM_CHUNK_SIZE`、`WAVEFORM_MAX_UPLOAD_BYTES`、`WAVEFORM_MAX_CONCURRENT_UPLOADS`、`WAVEFORM_MAX_CONCURRENT_CONVERSIONS`、`WAVEFORM_MAX_CONCURRENT_QUERIES`。默认限制并发分片写入、解析转换和查询任务，避免多用户同时上传/缩放拖垮后端；`max_upload_bytes = 0` 表示不限制大小。设置 `WAVEFORM_DESKTOP_URL`（或 `config/web.toml` 的 `[desktop] download_url`）为公开的下载页地址后，Web 首页会显示「下载桌面端」按钮；未设置时不显示。
 
 **Build Web Docker Image** 工作流（`.github/workflows/web-docker.yml`）在推送到 `main`、手动触发或由发版工作流调用时构建镜像，推送到 `ghcr.io/<owner>/waveform-viewer-web`，并上传压缩镜像包 `waveform-viewer-web-image.tar.gz` 作为 Actions artifact。`main` 推送会更新 `latest` 和提交 SHA 标签；发版时会额外推送版本标签（如 `v1.1.0`），稳定版同时更新 `latest`。下载后加载：
 

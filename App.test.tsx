@@ -1,5 +1,7 @@
 import { expect, open, test, type App } from "nsh/test";
 import { mkdir, stat, writeFile } from "fs/promises";
+import { sharedFileFromUrl, urlWithSharedFile } from "./src/webShare";
+import { formatSkew, parseSkewText } from "./src/scope/skew";
 
 const STORAGE_DIR_KEY = "waveform-storage-dir";
 const TEST_WAVEFORM_DIR = "/Users/wangwei/Downloads";
@@ -58,7 +60,7 @@ const makeSquareCsv = (rows: number, high = 4) => {
   return `${lines.join("\n")}\n`;
 };
 
-// CH0 is a ±12.3 µV sine; the other channels rest at 0.
+// CH0 is a ±12.300 µV sine; the other channels rest at 0.
 const makeMicrovoltCsv = (rows: number) => {
   const lines: string[] = [];
   for (let i = 0; i < rows; i++) {
@@ -260,6 +262,19 @@ test("first launch asks for storage location and allows changing it", async () =
   expect(app.texts()).toContain(nextDir);
 });
 
+test("closing the last window quits the desktop app", async () => {
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1080,
+    height: 800,
+    locale: "zh-CN",
+    storage: { [STORAGE_DIR_KEY]: `/tmp/nsh-wave-quit-${Date.now()}`, "app-language": "zh-CN" },
+  });
+  await app.waitFor("id:home-screen", { timeout: 20_000 });
+  await app.window("main").pressClose();
+  expect(app.quit()).toBe(true);
+});
+
 test("theme can follow system or switch between light and dark and persists", async () => {
   const dir = `/tmp/nsh-wave-theme-${Date.now()}`;
   const app = await open("./App.tsx", {
@@ -330,6 +345,104 @@ test("uploaded waveform files are listed and open in the viewer", async () => {
   await app.press("id:back-home");
   await app.waitFor("id:home-screen", { timeout: 20_000 });
   expect(app.shows("id:wave-file-demo.csv")).toBe(true);
+});
+
+// The test runtime's fs sees absolute paths only, so the HDF5 fixture is
+// carried inline: bare.h5 (time/ch1/ch2, 4 rows, 1 us step), base64-encoded
+// from ext/waveform-viewer-native/src/wave/formats/fixtures/bare.h5.
+const H5_FIXTURE_BASE64 = [
+  "iUhERg0KGgoAAAAAAAgIAAQAEAAAAAAAAAAAAAAAAAD//////////0AIAAAAAAAA//////////8AAAAAAAAAAGAAAAAAAAAAAQAA",
+  "AAAAAACIAAAAAAAAAKgCAAAAAAAAAQABAAEAAAAYAAAAAAAAABEAEAAAAAAAiAAAAAAAAACoAgAAAAAAAFRSRUUAAAEA////////",
+  "/////////////wAAAAAAAAAAMAQAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAABIRUFQAAAAAFgAAAAAAAAAIAAAAAAAAADIAgAAAAAAAAAAAAAAAAAAdGltZQAAAABjaDEAAAAAAGNoMgAAAAAAAQAAAAAA",
+  "AAA4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAUAAQAAAAABAAAAAAAAAQAYAAAAAAAB",
+  "AQEAAAAAAAQAAAAAAAAABAAAAAAAAAADABgAAQAAABEgPwAIAAAAAABAADQLADT/AwAAAAAAAAUACAABAAAAAgICAQAAAAAIABgA",
+  "AAAAAAMBAAgAAAAAAAAgAAAAAAAAAAAAAAAAAAAAiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAFNOT0QBAAMAEAAAAAAAAAB4BQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABgAAAAA",
+  "AAAAiAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAACADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAUAAQAAAAABAAAAAAAAAQAYAAAAAAAB",
+  "AQEAAAAAAAQAAAAAAAAABAAAAAAAAAADABgAAQAAABEgHwAEAAAAAAAgABcIABd/AAAAAAAAAAUACAABAAAAAgICAQAAAAAIABgA",
+  "AAAAAAMBIAgAAAAAAAAQAAAAAAAAAAAAAAAAAAAAiAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEABQABAAAAAAEAAAAAAAABABgAAAAAAAEBAQAAAAAABAAAAAAAAAAEAAAAAAAAAAMAGAAB",
+  "AAAAESAfAAQAAAAAACAAFwgAF38AAAAAAAAABQAIAAEAAAACAgIBAAAAAAgAGAAAAAAAAwEwCAAAAAAAABAAAAAAAAAAAAAAAAAA",
+  "AACIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD8qfHSTWJQP3fX2ZB/ZlA/8wTCTrFqUD9uMqoM425QPwAAAD8AAAC/AACAPwAAgL8AAIA/",
+  "AAAAQAAAQEAAAIBA",
+].join("");
+
+function decodeBase64(text: string): Uint8Array {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const out = new Uint8Array(Math.floor((text.length * 6) / 8));
+  let buffer = 0;
+  let bits = 0;
+  let index = 0;
+  for (const char of text) {
+    const value = alphabet.indexOf(char);
+    if (value < 0) continue;
+    buffer = (buffer << 6) | value;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[index++] = (buffer >> bits) & 0xff;
+    }
+  }
+  return out.subarray(0, index);
+}
+
+test("share links carry the waveform name in the file query parameter", () => {
+  // A shared address names the waveform and parses back unchanged, including
+  // non-ASCII names and spaces.
+  const shared = urlWithSharedFile("https://viewer.example/library?sort=name", "捕获 1.h5");
+  expect(shared !== null).toBe(true);
+  expect(sharedFileFromUrl(shared)).toBe("捕获 1.h5");
+  expect((shared ?? "").includes("sort=name")).toBe(true);
+  expect((shared ?? "").startsWith("https://viewer.example/library?")).toBe(true);
+
+  // Clearing the waveform keeps the rest of the address intact.
+  expect(urlWithSharedFile(shared, null)).toBe("https://viewer.example/library?sort=name");
+
+  // Relative addresses stay relative; blank values count as absent.
+  expect(sharedFileFromUrl("/?file=scope.h5")).toBe("scope.h5");
+  expect(sharedFileFromUrl("https://viewer.example/?file=%20%20")).toBe(null);
+  expect(sharedFileFromUrl("https://viewer.example/?file=")).toBe(null);
+  expect(sharedFileFromUrl("https://viewer.example/")).toBe(null);
+  expect(sharedFileFromUrl(null)).toBe(null);
+  expect(urlWithSharedFile("/waveforms/?page=2", "a b.h5")).toBe("/waveforms/?page=2&file=a+b.h5");
+});
+
+test("HDF5 oscilloscope captures import, list and open in the viewer", async () => {
+  const dir = `/tmp/nsh-wave-h5-${Date.now()}`;
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 800,
+    locale: "zh-CN",
+    storage: { [STORAGE_DIR_KEY]: dir, "app-language": "zh-CN" },
+  });
+  await app.waitFor("id:home-screen", { timeout: 20_000 });
+  await app.waitFor("id:library-folder-all", { timeout: 20_000 });
+  const data = decodeBase64(H5_FIXTURE_BASE64);
+  app.onPick(() => [{ name: "scope.h5", type: "application/octet-stream", data }]);
+
+  await app.press("id:upload-wave");
+  await app.waitUntil(() => app.shows("id:wave-file-scope.h5"), { timeout: 30_000 });
+  expect(app.texts()).toContain("scope.h5");
+
+  await app.press("id:wave-file-scope.h5");
+  await app.waitFor("id:scope-chart", { timeout: 20_000 });
+  expect(app.shows("id:scope-plot")).toBe(true);
 });
 
 const openLibrary = async (dir: string) => {
@@ -411,6 +524,89 @@ test("files dropped from the file manager import into the selected folder", asyn
   await app.press("id:library-folder-default");
   await app.dropFiles("id:home-screen", [`file://${dir}/dropped.csv`]);
   await app.waitUntil(() => app.shows("id:wave-file-dropped.csv"), { timeout: 20_000 });
+
+  // The upload card is itself a drop target for file-manager drags.
+  await writeFile(`${dir}/zoned.csv`, "0,0\n1,1\n2,0.2\n");
+  await app.dropFiles("id:upload-drop-zone", [`file://${dir}/zoned.csv`]);
+  await app.waitUntil(() => app.shows("id:wave-file-zoned.csv"), { timeout: 20_000 });
+});
+
+test("library search matches names, tags and remarks across folders", async () => {
+  const app = await openLibrary(`/tmp/nsh-wave-search-${Date.now()}`);
+  pickBytes(app, "alpha.csv", "0,0\n1,1\n2,0.5\n");
+  await app.press("id:upload-wave");
+  await app.waitUntil(() => app.shows("id:wave-file-alpha.csv"), { timeout: 20_000 });
+  pickBytes(app, "beta.csv", "0,0\n1,0.5\n2,1\n");
+  await app.press("id:upload-wave");
+  await app.waitUntil(() => app.shows("id:wave-file-beta.csv"), { timeout: 20_000 });
+
+  // Tag alpha so tag matching has something to find.
+  await app.press("id:wave-meta-alpha.csv");
+  await app.waitFor("id:wave-tags-input-alpha.csv");
+  await app.type("id:wave-tags-input-alpha.csv", "spike 峰值");
+  await app.press("id:wave-meta-save-alpha.csv");
+
+  // File alpha into its own folder.
+  await app.press("id:folder-new");
+  await app.waitFor("id:folder-name-input");
+  await app.type("id:folder-name-input", "Box");
+  await app.press("id:folder-editor-save");
+  await app.waitFor("id:library-folder-Box", { timeout: 10_000 });
+  await app.drag("id:wave-file-card-alpha.csv", "id:library-folder-Box");
+  await app.press("id:library-folder-Box");
+  await app.waitFor("id:wave-file-alpha.csv");
+  expect(app.shows("id:wave-file-beta.csv")).toBe(false);
+
+  // A name hit outside the selected folder still shows up while searching.
+  await app.type("id:library-search-input", "beta");
+  await app.waitFor("id:wave-file-beta.csv");
+  expect(app.shows("id:wave-file-alpha.csv")).toBe(false);
+
+  // Clearing returns to the selected folder's view.
+  await app.press("id:library-search-clear");
+  await app.waitFor("id:wave-file-alpha.csv");
+  expect(app.shows("id:wave-file-beta.csv")).toBe(false);
+
+  await app.type("id:library-search-input", "spike");
+  await app.waitFor("id:wave-file-alpha.csv");
+  expect(app.shows("id:wave-file-beta.csv")).toBe(false);
+
+  await app.clear("id:library-search-input");
+  await app.type("id:library-search-input", "不存在的关键词");
+  await app.waitUntil(() => app.texts().includes("没有匹配的文件"));
+  await app.press("id:library-search-clear");
+  await app.waitFor("id:wave-file-alpha.csv");
+});
+
+test("the selected folder stays bound across relaunches and uploads target it", async () => {
+  const app = await openLibrary(`/tmp/nsh-wave-folder-remember-${Date.now()}`);
+  await app.press("id:folder-new");
+  await app.waitFor("id:folder-name-input");
+  await app.type("id:folder-name-input", "Keep");
+  await app.press("id:folder-editor-save");
+  await app.waitFor("id:library-folder-Keep", { timeout: 10_000 });
+
+  // Selecting a folder retargets the upload hint; "All files" targets the default.
+  await app.press("id:library-folder-Keep");
+  await app.waitUntil(() => app.texts().includes("上传到：Keep"));
+  await app.press("id:library-folder-all");
+  await app.waitUntil(() => app.texts().includes("上传到：默认文件夹"));
+  await app.press("id:library-folder-Keep");
+  await app.waitUntil(() => app.texts().includes("上传到：Keep"));
+  await app.waitUntil(() => (app.storage()["waveform-library-folder"] ?? "0") !== "0");
+
+  const reopened = await open("./App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 800,
+    locale: "zh-CN",
+    storage: app.storage(),
+  });
+  await reopened.waitFor("id:home-screen", { timeout: 20_000 });
+  await reopened.waitFor("id:library-folder-all", { timeout: 20_000 });
+  // The library comes back bound to the last browsed folder.
+  await reopened.waitUntil(() => reopened.texts().includes("上传到：Keep"), { timeout: 10_000 });
+  expect(reopened.accessibility("id:library-folder-Keep")?.label).toBe("Keep");
 });
 
 test("failed imports keep a build card with the error, retry and dismiss", async () => {
@@ -531,9 +727,9 @@ test("loads offline act.csv waveforms in stacked lanes with labels on the left",
   expect(app.shows("id:y-max-1")).toBe(true);
   expect(app.shows("id:y-min-1")).toBe(true);
   expect(app.shows("id:y-max-7")).toBe(true);
-  expect(app.texts()).toContain("958 mV");
-  expect(app.texts()).toContain("-626 mV");
-  expect(viewRange(app)).toBe("视图 0.00 µs – 10.00 µs");
+  expect(app.texts()).toContain("957.990 mV");
+  expect(app.texts()).toContain("-626.408 mV");
+  expect(viewRange(app)).toBe("视图 0.000 µs – 10.000 µs");
 });
 
 test("channel count follows CSV columns", async () => {
@@ -636,6 +832,123 @@ test("cancelling a rename restores the previous saved name", async () => {
   await app.waitUntil(() => !(app.storage()["channel-names"] ?? "").includes("临时名称"));
 });
 
+test("time skew text parses signed units and formats three decimals", () => {
+  expect(parseSkewText("5 ns")).toBe(0.005);
+  expect(parseSkewText("-2us")).toBe(-2);
+  expect(parseSkewText("1.5 ms")).toBe(1500);
+  expect(parseSkewText("3")).toBe(3);
+  expect(parseSkewText("")).toBeNull();
+  expect(parseSkewText("abc")).toBeNull();
+
+  expect(formatSkew(0.005)).toBe("+5.000 ns");
+  expect(formatSkew(-2)).toBe("-2.000 µs");
+  expect(formatSkew(1500)).toBe("+1.500 ms");
+  expect(formatSkew(0)).toBe("");
+});
+
+test("channel time skew edits from the legend and resets after leaving the viewer", async () => {
+  const app = await openScope();
+  await app.rightClick("id:channel-toggle-1");
+  const labels = (app.menu() ?? []).map((entry) => entry.label);
+  expect(labels).toContain("设置时移（skew）…");
+  expect(labels).toContain("与 CH0 合并");
+  await app.chooseMenuItem("设置时移（skew）…");
+  await app.waitFor("id:channel-skew-editor");
+  expect(app.texts()).toContain("CH1 时间偏移（skew）");
+  expect(app.value("id:channel-skew-input")).toBe("");
+
+  await app.type("id:channel-skew-input", "5 ns");
+  await app.submit("id:channel-skew-input");
+  await app.waitFor("id:channel-skew-1");
+  expect(app.texts()).toContain("+5.000 ns");
+  expect(app.shows("id:lane-skew-1")).toBe(true);
+  // Skews live in the current viewer window only: nothing is persisted.
+  expect(Object.keys(app.storage()).some((key) => key.startsWith("waveform-skews:"))).toBe(false);
+
+  // The skew can be cleared from the legend menu.
+  await app.rightClick("id:channel-toggle-1");
+  expect((app.menu() ?? []).map((entry) => entry.label)).toContain("清除时移");
+  await app.chooseMenuItem("清除时移");
+  await app.waitUntil(() => !app.shows("id:channel-skew-1"));
+  expect(app.shows("id:lane-skew-1")).toBe(false);
+
+  // Setting it again and leaving the viewer drops it.
+  await app.rightClick("id:channel-toggle-1");
+  await app.chooseMenuItem("设置时移（skew）…");
+  await app.waitFor("id:channel-skew-input");
+  await app.type("id:channel-skew-input", "2us");
+  await app.submit("id:channel-skew-input");
+  await app.waitFor("id:channel-skew-1");
+  await app.press("id:back-home");
+  await app.waitFor("id:home-screen", { timeout: 20_000 });
+  await app.waitFor("id:wave-file-act.csv", { timeout: 20_000 });
+  await app.press("id:wave-file-act.csv");
+  await app.waitFor("id:scope-chart", { timeout: 20_000 });
+  expect(app.shows("id:channel-skew-1")).toBe(false);
+  expect(app.shows("id:lane-skew-1")).toBe(false);
+
+  // Invalid text reports an error without closing; Escape cancels.
+  await app.rightClick("id:channel-toggle-2");
+  await app.chooseMenuItem("设置时移（skew）…");
+  await app.waitFor("id:channel-skew-input");
+  await app.type("id:channel-skew-input", "abc");
+  await app.submit("id:channel-skew-input");
+  await app.waitFor("id:channel-skew-error");
+  expect(app.shows("id:channel-skew-editor")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:channel-skew-editor"));
+  expect(app.shows("id:channel-skew-2")).toBe(false);
+});
+
+test("channel time skew shifts the live readout", async () => {
+  const app = await openUploadedScope(
+    "skew-ramp.csv",
+    "0,0,0\n1e-6,1,10\n2e-6,2,20\n3e-6,3,30\n4e-6,4,40\n",
+  );
+  expect(readouts(app)).toContain("20.000 V");
+  await app.rightClick("id:channel-toggle-1");
+  await app.chooseMenuItem("设置时移（skew）…");
+  await app.waitFor("id:channel-skew-input");
+  await app.type("id:channel-skew-input", "1us");
+  await app.submit("id:channel-skew-input");
+  // The view center is 2 µs; skewing CH1 right by 1 µs samples its value at 1 µs.
+  await app.waitUntil(() => readouts(app).includes("10.000 V"));
+});
+
+test("math channels follow their inputs' skew and take their own skew", async () => {
+  const app = await openUploadedScope(
+    "skew-math.csv",
+    "0,0,0\n1e-6,1,10\n2e-6,2,20\n3e-6,3,30\n4e-6,4,40\n",
+  );
+  // Enable the default math channel M = CH0 + CH1 at channel index 2.
+  await app.press("id:math-toggle");
+  await app.waitFor("id:math-panel", { timeout: 20_000 });
+  await app.press("id:math-enable");
+  await app.waitFor("id:channel-label-2", { timeout: 20_000 });
+  await app.waitUntil(() => readouts(app).includes("22.000 V"), { timeout: 20_000 });
+
+  // CH1 skewed right by 1 µs: M(t) = CH0(t) + CH1(t - 1) at the 2 µs center = 2 + 10.
+  await app.rightClick("id:channel-toggle-1");
+  await app.chooseMenuItem("设置时移（skew）…");
+  await app.waitFor("id:channel-skew-input");
+  await app.type("id:channel-skew-input", "1us");
+  await app.submit("id:channel-skew-input");
+  await app.waitUntil(() => readouts(app).includes("12.000 V"), { timeout: 20_000 });
+  expect(readouts(app)).not.toContain("22.000 V");
+
+  // The math channel itself can be skewed from the legend too.
+  await app.rightClick("id:channel-toggle-2");
+  expect((app.menu() ?? []).map((entry) => entry.label)).toContain("设置时移（skew）…");
+  await app.chooseMenuItem("设置时移（skew）…");
+  await app.waitFor("id:channel-skew-input");
+  await app.type("id:channel-skew-input", "1us");
+  await app.submit("id:channel-skew-input");
+  await app.waitFor("id:channel-skew-2");
+  expect(app.texts()).toContain("+1.000 µs");
+  // Skewing M right by 1 µs samples its value at 1 µs: CH0(1) + CH1(0) = 1 + 0.
+  await app.waitUntil(() => readouts(app).includes("1.000 V"), { timeout: 20_000 });
+});
+
 test("visible merge entry merges selected channels", async () => {
   const app = await openScope();
   expect(app.shows("id:channel-merge")).toBe(true);
@@ -701,7 +1014,7 @@ test("channels can be merged and split again", async () => {
   expect(app.shows("id:y-min-1")).toBe(true);
   expect(app.shows("id:y-max-1-1")).toBe(false);
   expect(app.shows("id:y-max-2")).toBe(false);
-  expect(app.texts().filter((t) => t === "958 mV").length).toBe(1);
+  expect(app.texts().filter((t) => t === "957.990 mV").length).toBe(1);
 
   await app.press("id:channel-toggle-6");
   expect(app.shows("id:channel-label-6")).toBe(false);
@@ -729,17 +1042,17 @@ test("merged lanes use the combined max/min of their channels as total voltage",
   expect(app.shows("id:y-max-3")).toBe(true);
   expect(app.shows("id:y-min-3")).toBe(true);
   expect(app.shows("id:y-max-3-3")).toBe(false);
-  expect(count("929 mV")).toBe(1);
-  expect(count("-150 mV")).toBe(1);
-  expect(count("655 mV")).toBe(0);
-  expect(count("-132 mV")).toBe(0);
+  expect(count("929.220 mV")).toBe(1);
+  expect(count("-149.560 mV")).toBe(1);
+  expect(count("655.355 mV")).toBe(0);
+  expect(count("-131.786 mV")).toBe(0);
   // Separate lanes use each channel's own full range.
-  expect(count("637 mV")).toBe(1);
-  expect(count("-626 mV")).toBe(1);
-  expect(count("958 mV")).toBe(1);
-  expect(count("-152 mV")).toBe(1);
-  expect(count("734 mV")).toBe(1);
-  expect(count("-133 mV")).toBe(1);
+  expect(count("636.924 mV")).toBe(1);
+  expect(count("-626.408 mV")).toBe(1);
+  expect(count("957.990 mV")).toBe(1);
+  expect(count("-152.340 mV")).toBe(1);
+  expect(count("734.061 mV")).toBe(1);
+  expect(count("-132.804 mV")).toBe(1);
 });
 
 test("legend right-click merges arbitrary channels and splits them again", async () => {
@@ -843,39 +1156,39 @@ test("many channels keep a readable height and scroll in a short window", async 
 test("each channel axis uses its own range and stays fixed while zooming", async () => {
   const app = await openScope();
   const count = (text: string) => app.texts().filter((t) => t === text).length;
-  expect(count("637 mV")).toBe(1); // CH0
-  expect(count("-626 mV")).toBe(1);
-  expect(count("958 mV")).toBe(1); // CH1
-  expect(count("-152 mV")).toBe(1);
-  expect(count("929 mV")).toBe(1); // CH2
-  expect(count("-150 mV")).toBe(1);
+  expect(count("636.924 mV")).toBe(1); // CH0
+  expect(count("-626.408 mV")).toBe(1);
+  expect(count("957.990 mV")).toBe(1); // CH1
+  expect(count("-152.340 mV")).toBe(1);
+  expect(count("929.220 mV")).toBe(1); // CH2
+  expect(count("-149.560 mV")).toBe(1);
 
   await app.wheel("id:scope-plot", { y: -60 });
-  expect(viewRange(app)).not.toBe("视图 0.00 µs – 10.00 µs");
-  expect(count("637 mV")).toBe(1);
-  expect(count("-626 mV")).toBe(1);
-  expect(count("958 mV")).toBe(1);
-  expect(count("-152 mV")).toBe(1);
-  expect(count("929 mV")).toBe(1);
-  expect(count("-150 mV")).toBe(1);
+  expect(viewRange(app)).not.toBe("视图 0.000 µs – 10.000 µs");
+  expect(count("636.924 mV")).toBe(1);
+  expect(count("-626.408 mV")).toBe(1);
+  expect(count("957.990 mV")).toBe(1);
+  expect(count("-152.340 mV")).toBe(1);
+  expect(count("929.220 mV")).toBe(1);
+  expect(count("-149.560 mV")).toBe(1);
 
   await app.press("id:mode-merged");
-  expect(count("958 mV")).toBe(1);
-  expect(count("-626 mV")).toBe(1);
-  expect(count("637 mV")).toBe(0);
-  expect(count("929 mV")).toBe(0);
+  expect(count("957.990 mV")).toBe(1);
+  expect(count("-626.408 mV")).toBe(1);
+  expect(count("636.924 mV")).toBe(0);
+  expect(count("929.220 mV")).toBe(0);
 });
 
 test("AUTO setting enables per-channel auto voltage ranges and persists", async () => {
   const app = await openScope();
   const count = (target: App, text: string) => target.texts().filter((t) => t === text).length;
-  expect(count(app, "637 mV")).toBe(1); // CH0 own max
-  expect(count(app, "-626 mV")).toBe(1); // CH0 own min
-  expect(count(app, "958 mV")).toBe(1); // CH1 own max
-  expect(count(app, "-152 mV")).toBe(1); // CH1 own min
+  expect(count(app, "636.924 mV")).toBe(1); // CH0 own max
+  expect(count(app, "-626.408 mV")).toBe(1); // CH0 own min
+  expect(count(app, "957.990 mV")).toBe(1); // CH1 own max
+  expect(count(app, "-152.340 mV")).toBe(1); // CH1 own min
 
   for (let i = 0; i < 8; i++) await app.wheel("id:scope-plot", { y: -60 });
-  expect(count(app, "637 mV")).toBe(1);
+  expect(count(app, "636.924 mV")).toBe(1);
   const before = readouts(app);
   await app.press("id:auto-range");
   expect(readouts(app)).not.toEqual(before);
@@ -883,8 +1196,8 @@ test("AUTO setting enables per-channel auto voltage ranges and persists", async 
 
   const reopened = await openScope(app.storage());
   await reopened.waitUntil(() => reopened.accessibility("id:auto-range")?.selected === true);
-  expect(count(reopened, "637 mV")).toBe(1);
-  expect(count(reopened, "958 mV")).toBe(1);
+  expect(count(reopened, "636.924 mV")).toBe(1);
+  expect(count(reopened, "957.990 mV")).toBe(1);
 
   await reopened.press("id:auto-range");
   expect(reopened.accessibility("id:auto-range")?.selected).toBe(false);
@@ -908,7 +1221,7 @@ const rangeStorage = (app: App) => {
 test("clicking a lane's top or bottom voltage sets the range by hand, wins over AUTO and persists per file", async () => {
   const app = await openScope();
   const count = (target: App, text: string) => target.texts().filter((t) => t === text).length;
-  expect(count(app, "637 mV")).toBe(1); // CH0 max, fitted to the signal
+  expect(count(app, "636.924 mV")).toBe(1); // CH0 max, fitted to the signal
   expect(app.accessibility("id:y-max-1")?.label).toBe("设置最高电压");
 
   // The lane reads in millivolts, so the editor offers and takes its number in millivolts.
@@ -919,36 +1232,36 @@ test("clicking a lane's top or bottom voltage sets the range by hand, wins over 
   await app.type("id:y-max-1-input", "500");
   await app.submit("id:y-max-1-input");
   expect(app.shows("id:y-max-1-input")).toBe(false);
-  expect(count(app, "637 mV")).toBe(0);
-  expect(count(app, "500 mV")).toBe(1);
-  expect(app.accessibility("id:y-max-1")?.label).toContain("500 mV");
+  expect(count(app, "636.924 mV")).toBe(0);
+  expect(count(app, "500.000 mV")).toBe(1);
+  expect(app.accessibility("id:y-max-1")?.label).toContain("500.000 mV");
   expect(app.accessibility("id:y-max-1")?.label).toContain("手动设定");
 
-  // A typed unit wins over the lane's: 5 V, from where on the lane reads in volts.
+  // A typed unit wins over the lane's: 5.000 V, from where on the lane reads in volts.
   await editRangeLabel(app, "y-max-1", "5V");
-  expect(count(app, "5 V")).toBe(1);
-  expect(count(app, "-626 mV")).toBe(0);
+  expect(count(app, "5.000 V")).toBe(1);
+  expect(count(app, "-626.408 mV")).toBe(0);
   expect(count(app, "-0.626 V")).toBe(1);
   await editRangeLabel(app, "y-min-1", "-5V");
-  expect(count(app, "-5 V")).toBe(1);
+  expect(count(app, "-5.000 V")).toBe(1);
   // Other lanes keep their fitted range.
-  expect(count(app, "958 mV")).toBe(1);
+  expect(count(app, "957.990 mV")).toBe(1);
 
   // AUTO refits every lane to the visible window, except the one set by hand.
   await app.press("id:auto-range");
   await app.wheel("id:scope-plot", { y: -60 });
-  expect(count(app, "5 V")).toBe(1);
-  expect(count(app, "-5 V")).toBe(1);
+  expect(count(app, "5.000 V")).toBe(1);
+  expect(count(app, "-5.000 V")).toBe(1);
   await app.press("id:view-reset");
 
   await app.waitUntil(() => rangeStorage(app) !== undefined);
   expect(JSON.parse(rangeStorage(app) ?? "{}")).toEqual({ "0": { min: -5, max: 5 } });
 
   const reopened = await openScope(app.storage());
-  await reopened.waitUntil(() => reopened.texts().includes("5 V"), { timeout: 20_000 });
-  expect(count(reopened, "5 V")).toBe(1);
-  expect(count(reopened, "-5 V")).toBe(1);
-  expect(count(reopened, "958 mV")).toBe(1);
+  await reopened.waitUntil(() => reopened.texts().includes("5.000 V"), { timeout: 20_000 });
+  expect(count(reopened, "5.000 V")).toBe(1);
+  expect(count(reopened, "-5.000 V")).toBe(1);
+  expect(count(reopened, "957.990 mV")).toBe(1);
 });
 
 test("a hand-set voltage follows its channel through merges, splits and reordering; right-click resets it", async () => {
@@ -958,16 +1271,16 @@ test("a hand-set voltage follows its channel through merges, splits and reorderi
   await editRangeLabel(app, "y-max-1", "5V");
   // A merged lane shares one fitted range; splitting brings the hand-set one back.
   await app.press("id:mode-merged");
-  expect(count("5 V")).toBe(0);
-  expect(count("958 mV")).toBe(1);
+  expect(count("5.000 V")).toBe(0);
+  expect(count("957.990 mV")).toBe(1);
   await app.press("id:mode-separate");
-  expect(count("5 V")).toBe(1);
+  expect(count("5.000 V")).toBe(1);
 
   // Reordering moves CH0's lane down: its hand-set maximum moves with it.
   const lane = app.layout("id:lane-label-1");
   await app.drag("id:lane-label-1", { x: 0, y: (lane?.height ?? 0) + 10 });
   expect(app.accessibility("id:lane-label-2")?.label).toBe("CH0");
-  expect(app.accessibility("id:y-max-2")?.label).toContain("5 V");
+  expect(app.accessibility("id:y-max-2")?.label).toContain("5.000 V");
   expect(app.accessibility("id:y-max-1")?.label).toBe("设置最高电压");
 
   await editRangeLabel(app, "y-max-1", "3V");
@@ -978,17 +1291,17 @@ test("a hand-set voltage follows its channel through merges, splits and reorderi
   expect(labels).toContain("恢复自动量程");
   expect(labels).toContain("全部恢复自动量程");
   await app.chooseMenuItem("全部恢复自动量程");
-  expect(count("5 V")).toBe(0);
-  expect(count("3 V")).toBe(0);
-  expect(count("958 mV")).toBe(1);
-  expect(count("637 mV")).toBe(1);
+  expect(count("5.000 V")).toBe(0);
+  expect(count("3.000 V")).toBe(0);
+  expect(count("957.990 mV")).toBe(1);
+  expect(count("636.924 mV")).toBe(1);
   await app.waitUntil(() => rangeStorage(app) === "{}");
 
   await editRangeLabel(app, "y-min-3", "-2V");
-  expect(count("-2 V")).toBe(1);
+  expect(count("-2.000 V")).toBe(1);
   await app.rightClick("id:y-min-3");
   await app.chooseMenuItem("恢复自动量程");
-  expect(count("-2 V")).toBe(0);
+  expect(count("-2.000 V")).toBe(0);
   expect(app.accessibility("id:y-min-3")?.label).toBe("设置最低电压");
   expect(app.accessibility("id:y-max-1")?.label).toBe("设置最高电压");
 });
@@ -1005,15 +1318,15 @@ test("a merged lane takes a top and bottom voltage of its own, however it was me
   const top = app.layout("id:y-axis-labels")?.y;
   await editRangeLabel(app, "y-min-1", "-1V");
   expect(app.layout("id:y-axis-labels")?.y).toBe(top);
-  expect(count("1 V")).toBe(1);
-  expect(count("-1 V")).toBe(1);
-  expect(count("958 mV")).toBe(0);
+  expect(count("1.000 V")).toBe(1);
+  expect(count("-1.000 V")).toBe(1);
+  expect(count("957.990 mV")).toBe(0);
   expect(app.accessibility("id:y-max-1")?.label).toContain("手动设定");
 
   // Separated, every channel is back to its own fitted range.
   await app.press("id:mode-separate");
-  expect(count("637 mV")).toBe(1);
-  expect(count("1 V")).toBe(0);
+  expect(count("636.924 mV")).toBe(1);
+  expect(count("1.000 V")).toBe(0);
 
   // A selection merged from the legend works the same; its range waits for that lane to come back.
   await app.press("id:channel-merge");
@@ -1022,54 +1335,54 @@ test("a merged lane takes a top and bottom voltage of its own, however it was me
   await app.press("id:merge-apply");
   expect(app.accessibility("id:lane-label-3")?.label).toBe("CH2 + CH3");
   await editRangeLabel(app, "y-min-3", "-2V");
-  expect(count("-2 V")).toBe(1);
+  expect(count("-2.000 V")).toBe(1);
   await app.rightClick("id:channel-toggle-3");
   await app.chooseMenuItem("取消合并");
-  expect(count("-2 V")).toBe(0);
+  expect(count("-2.000 V")).toBe(0);
   await app.rightClick("id:channel-toggle-3");
   await app.chooseMenuItem("与 CH2 合并");
   expect(app.accessibility("id:lane-label-3")?.label).toBe("CH2 + CH3");
-  expect(count("-2 V")).toBe(1);
+  expect(count("-2.000 V")).toBe(1);
 });
 
 test("lane labels and readouts pick their voltage unit from the size of the range", async () => {
   // Sub-volt lanes read in millivolts, the default: the live readouts and the top and bottom labels alike.
   const millivolts = await openScope();
   expect(readouts(millivolts).length).toBe(21);
-  expect(millivolts.texts()).toContain("-509 mV");
-  expect(millivolts.texts()).toContain("637 mV");
+  expect(millivolts.texts()).toContain("-509.078 mV");
+  expect(millivolts.texts()).toContain("636.924 mV");
   expect(millivolts.texts().some((text) => / V$/.test(text) || / µV$/.test(text))).toBe(false);
 
   const volts = await openUploadedScope("square-units.csv", makeSquareCsv(400));
-  expect(volts.texts()).toContain("4 V");
-  expect(volts.texts()).toContain("0 V");
+  expect(volts.texts()).toContain("4.000 V");
+  expect(volts.texts()).toContain("0.000 V");
   // The flat channels have no span at all and fall back to millivolts.
-  expect(volts.texts()).toContain("0 mV");
+  expect(volts.texts()).toContain("0.000 mV");
 
   const kilovolts = await openUploadedScope("kilovolts.csv", makeSquareCsv(400, 4000));
-  expect(kilovolts.texts()).toContain("4 kV");
+  expect(kilovolts.texts()).toContain("4.000 kV");
 
   const microvolts = await openUploadedScope("microvolts.csv", makeMicrovoltCsv(400));
-  expect(microvolts.texts()).toContain("12.3 µV");
-  expect(microvolts.texts()).toContain("-12.3 µV");
+  expect(microvolts.texts()).toContain("12.300 µV");
+  expect(microvolts.texts()).toContain("-12.300 µV");
 });
 
 test("a bound typed past the other keeps the span; Escape cancels and non-numbers are ignored", async () => {
   const app = await openUploadedScope("square-range.csv", makeSquareCsv(400));
   const count = (text: string) => app.texts().filter((t) => t === text).length;
-  // CH0 swings between exactly 0 V and 4 V, so its lane reads in volts.
-  expect(count("4 V")).toBe(1);
+  // CH0 swings between exactly 0 V and 4.000 V, so its lane reads in volts.
+  expect(count("4.000 V")).toBe(1);
 
   // A minimum above the maximum slides the window up instead of being rejected.
   await editRangeLabel(app, "y-min-1", "10");
-  expect(count("10 V")).toBe(1);
-  expect(count("14 V")).toBe(1);
-  expect(count("4 V")).toBe(0);
+  expect(count("10.000 V")).toBe(1);
+  expect(count("14.000 V")).toBe(1);
+  expect(count("4.000 V")).toBe(0);
   // A maximum below the minimum slides it back down the same way.
   await editRangeLabel(app, "y-max-1", "6");
-  expect(count("6 V")).toBe(1);
-  expect(count("2 V")).toBe(1);
-  expect(count("14 V")).toBe(0);
+  expect(count("6.000 V")).toBe(1);
+  expect(count("2.000 V")).toBe(1);
+  expect(count("14.000 V")).toBe(0);
 
   await app.press("id:y-max-1");
   await app.waitFor("id:y-max-1-input", { timeout: 20_000 });
@@ -1077,18 +1390,18 @@ test("a bound typed past the other keeps the span; Escape cancels and non-number
   await app.type("id:y-max-1-input", "99");
   await app.keyboard.press("escape");
   expect(app.shows("id:y-max-1-input")).toBe(false);
-  expect(count("99 V")).toBe(0);
-  expect(count("6 V")).toBe(1);
+  expect(count("99.000 V")).toBe(0);
+  expect(count("6.000 V")).toBe(1);
 
   await editRangeLabel(app, "y-min-1", "abc");
   expect(app.shows("id:y-min-1-input")).toBe(false);
-  expect(count("2 V")).toBe(1);
+  expect(count("2.000 V")).toBe(1);
 
   // Opening the editor and confirming without typing leaves the range as it is.
   await app.press("id:y-max-1");
   expect(app.value("id:y-max-1-input")).toBe("6");
   await app.submit("id:y-max-1-input");
-  expect(count("6 V")).toBe(1);
+  expect(count("6.000 V")).toBe(1);
   await app.waitUntil(() => rangeStorage(app) !== undefined);
   expect(JSON.parse(rangeStorage(app) ?? "{}")).toEqual({ "0": { min: 2, max: 6 } });
 
@@ -1099,8 +1412,8 @@ test("a bound typed past the other keeps the span; Escape cancels and non-number
   await app.type("id:y-max-1-input", "8");
   await app.press("id:auto-range");
   expect(app.shows("id:y-max-1-input")).toBe(false);
-  expect(count("8 V")).toBe(1);
-  expect(count("2 V")).toBe(1);
+  expect(count("8.000 V")).toBe(1);
+  expect(count("2.000 V")).toBe(1);
 });
 
 test("waveform smoothing toggles from the toolbar and persists", async () => {
@@ -1125,8 +1438,8 @@ test("box selection zooms into the selected time region", async () => {
 
   await app.drag("id:scope-plot", { x: 120, y: 0 });
   const zoomed = viewRange(app);
-  expect(zoomed).not.toBe("视图 0.00 µs – 10.00 µs");
-  expect(zoomed.startsWith("视图 5.00 µs – ")).toBe(true);
+  expect(zoomed).not.toBe("视图 0.000 µs – 10.000 µs");
+  expect(zoomed.startsWith("视图 5.000 µs – ")).toBe(true);
   expect(app.accessibility("id:box-zoom")?.selected).toBe(false);
 
   await app.drag("id:scope-plot", { x: 120, y: 0 });
@@ -1135,16 +1448,16 @@ test("box selection zooms into the selected time region", async () => {
 
 test("mouse wheel zooms, dragging pans, and reset returns to the full view", async () => {
   const app = await openScope();
-  expect(viewRange(app)).toBe("视图 0.00 µs – 10.00 µs");
+  expect(viewRange(app)).toBe("视图 0.000 µs – 10.000 µs");
 
   await app.wheel("id:scope-plot", { y: -60 });
   const zoomed = viewRange(app);
-  expect(zoomed).not.toBe("视图 0.00 µs – 10.00 µs");
+  expect(zoomed).not.toBe("视图 0.000 µs – 10.000 µs");
 
   await app.drag("id:scope-plot", { x: 120, y: 0 });
   const panned = viewRange(app);
   expect(panned).not.toBe(zoomed);
-  expect(panned).not.toBe("视图 0.00 µs – 10.00 µs");
+  expect(panned).not.toBe("视图 0.000 µs – 10.000 µs");
 
   await app.press("id:mode-merged");
   expect(viewRange(app)).toBe(panned);
@@ -1153,7 +1466,7 @@ test("mouse wheel zooms, dragging pans, and reset returns to the full view", asy
   expect(app.shows("id:y-max-2")).toBe(false);
 
   await app.press("id:view-reset");
-  expect(viewRange(app)).toBe("视图 0.00 µs – 10.00 µs");
+  expect(viewRange(app)).toBe("视图 0.000 µs – 10.000 µs");
 });
 
 const addX = "添加 X 辅助线（时间）";
@@ -1221,26 +1534,26 @@ test("guides snap X to interpolated crossings and support editable Y voltages", 
   await app.clear("id:guide-voltage");
   await app.type("id:guide-voltage", "1000 mV");
   await app.press("id:guide-save");
-  expect(plotLabel(app)).toContain("阈值 1 V");
+  expect(plotLabel(app)).toContain("阈值 1.000 V");
   await app.press("id:guide-close");
   await addLine(app, addX);
-  await app.waitUntil(() => plotLabel(app).includes("X1 199.25 µs"));
+  await app.waitUntil(() => plotLabel(app).includes("X1 199.250 µs"));
   const dx = (app.layout("id:scope-plot")?.width ?? 0) * 50 / 399;
   await app.drag("id:scope-plot", { x: dx, y: 0 });
-  await app.waitUntil(() => plotLabel(app).includes("X1 249.75 µs"));
+  await app.waitUntil(() => plotLabel(app).includes("X1 249.750 µs"));
   await addLine(app, addY);
   await addLine(app, "添加量测线…");
   await app.press("id:pair-with-1");
-  expect(plotLabel(app)).toContain("Y2 − 阈值   ΔV 1 V");
+  expect(plotLabel(app)).toContain("Y2 − 阈值   ΔV 1.000 V");
   await app.press("id:dimension-reverse-4");
-  expect(plotLabel(app)).toContain("阈值 − Y2   ΔV -1 V");
+  expect(plotLabel(app)).toContain("阈值 − Y2   ΔV -1.000 V");
   await app.press("id:guide-close");
   await app.drag("id:scope-plot", { x: 0, y: 55 });
-  expect(plotLabel(app)).not.toContain("Y2 2 V");
+  expect(plotLabel(app)).not.toContain("Y2 2.000 V");
   await addLine(app, guideList);
   await app.press("id:dimension-delete-4");
   expect(plotLabel(app)).not.toContain("ΔV");
-  expect(plotLabel(app)).toContain("阈值 1 V");
+  expect(plotLabel(app)).toContain("阈值 1.000 V");
 });
 
 test("guides pair nonadjacent Y lines, coexist and keep signed order across crossings", async () => {
@@ -1260,19 +1573,19 @@ test("guides pair nonadjacent Y lines, coexist and keep signed order across cros
   await app.press("id:pair-with-3");
   await app.press("id:guide-pair-2");
   await app.press("id:pair-with-3");
-  expect(plotLabel(app)).toContain("Y3 − Y1   ΔV 2 V");
-  expect(plotLabel(app)).toContain("Y3 − Y2   ΔV 1 V");
+  expect(plotLabel(app)).toContain("Y3 − Y1   ΔV 2.000 V");
+  expect(plotLabel(app)).toContain("Y3 − Y2   ΔV 1.000 V");
   await app.press("id:dimension-reverse-4");
-  expect(plotLabel(app)).toContain("Y1 − Y3   ΔV -2 V");
+  expect(plotLabel(app)).toContain("Y1 − Y3   ΔV -2.000 V");
   await app.press("id:guide-edit-3");
   await app.clear("id:guide-voltage");
   await app.type("id:guide-voltage", "500mV");
   await app.press("id:guide-save");
-  expect(plotLabel(app)).toContain("Y1 − Y3   ΔV 500 mV");
-  expect(plotLabel(app)).toContain("Y2 − Y3   ΔV 1.5 V");
+  expect(plotLabel(app)).toContain("Y1 − Y3   ΔV 500.000 mV");
+  expect(plotLabel(app)).toContain("Y2 − Y3   ΔV 1.500 V");
   await app.press("id:guide-delete-2");
   expect(plotLabel(app)).not.toContain("Y2");
-  expect(plotLabel(app)).toContain("Y1 − Y3   ΔV 500 mV");
+  expect(plotLabel(app)).toContain("Y1 − Y3   ΔV 500.000 mV");
 });
 
 test("guides keep arrow anchors and fixed subtraction order after dragging and zooming", async () => {
@@ -1395,12 +1708,12 @@ test("guides park where dropped and snap to real samples only when near", async 
   const app = await openUploadedScope("irregular.csv", "0,0,1\n0.000001,4,0\n0.000004,0,1\n0.00001,4,0\n");
   await addLine(app, addX);
   // Dropped mid-view with no crossing or sample in reach: free position.
-  await app.waitUntil(() => plotLabel(app).includes("X1 5 µs"));
+  await app.waitUntil(() => plotLabel(app).includes("X1 5.000 µs"));
   // Dragging near the 4 µs sample pulls it in: the snapped time is the true
   // sample stamp, not a uniform-grid guess.
   const width = app.layout("id:scope-plot")?.width ?? 0;
   await app.drag("id:scope-plot", { x: -(width * 0.9) / 10, y: 0 });
-  await app.waitUntil(() => plotLabel(app).includes("X1 4 µs"));
+  await app.waitUntil(() => plotLabel(app).includes("X1 4.000 µs"));
 });
 
 test("pairing finishes on the plot: click a target guide or empty space", async () => {
@@ -1480,7 +1793,7 @@ test("hovering shows only the channel under the pointer with interpolated voltag
   expect(viewRange(app)).toContain("ps");
 
   await app.press("id:view-reset");
-  expect(viewRange(app)).toBe("视图 0.00 µs – 10.00 µs");
+  expect(viewRange(app)).toBe("视图 0.000 µs – 10.000 µs");
 });
 
 test("channel colors follow Tektronix order and adapt between light and dark themes", async () => {
@@ -1582,7 +1895,7 @@ test("offline auto measurements show extended h6022-style metrics", async () => 
     texts.some((text) => text.includes("Vpp 2.000") && text.includes("Vmax 1.000") && text.includes("Vmin -1.000")),
   ).toBe(true);
   expect(texts.some((text) => text.includes("RMS 0.707") && text.includes("AC RMS 0.707"))).toBe(true);
-  expect(texts.some((text) => text.includes("Freq 10.000 kHz") && text.includes("Duty 50.0%"))).toBe(true);
+  expect(texts.some((text) => text.includes("Freq 10.000 kHz") && text.includes("Duty 50.010%"))).toBe(true);
   expect(texts.some((text) => /Period \d+\.\d+ µs · Rise \d+\.\d+ µs · Fall \d+\.\d+ µs/.test(text))).toBe(true);
   expect(texts.some((text) => text.includes("Pulse+ ") && text.includes("Pulse− "))).toBe(true);
   expect(texts.some((text) => text.includes("Top ") && text.includes("Base ") && text.includes("Vamp "))).toBe(true);
@@ -1751,7 +2064,7 @@ test("offline trigger search supports level and transition conditions", async ()
   expect(app.value("id:trigger-value1-0")).toBe("0.5");
   expect(app.value("id:trigger-value2-0")).toBe("0.5");
   await app.waitUntil(
-    () => (app.accessibility("id:trigger-event-0")?.label ?? "").includes("99.50 µs"),
+    () => (app.accessibility("id:trigger-event-0")?.label ?? "").includes("99.500 µs"),
     { timeout: 20_000 },
   );
   await app.press("id:trigger-toggle");
@@ -1773,7 +2086,7 @@ test("offline trigger search combines conditions with AND/OR logic", async () =>
   await app.clear("id:trigger-value1-1");
   await app.type("id:trigger-value1-1", "0.5");
   await app.waitUntil(
-    () => (app.accessibility("id:trigger-event-0")?.label ?? "").includes("25.00 µs"),
+    () => (app.accessibility("id:trigger-event-0")?.label ?? "").includes("25.000 µs"),
     { timeout: 20_000 },
   );
   expect(app.accessibility("id:trigger-logic-0")?.selected).toBe(true);
@@ -1781,7 +2094,7 @@ test("offline trigger search combines conditions with AND/OR logic", async () =>
   await app.press("id:trigger-logic-1");
   expect(app.accessibility("id:trigger-logic-1")?.selected).toBe(true);
   await app.waitUntil(
-    () => (app.accessibility("id:trigger-event-0")?.label ?? "").includes("0 µs"),
+    () => (app.accessibility("id:trigger-event-0")?.label ?? "").includes("0.000 µs"),
     { timeout: 20_000 },
   );
 
@@ -1806,14 +2119,14 @@ test("offline trigger search scans the full capture, not only the visible view",
   await app.wait(500);
   const summary = app.texts().find((text) => text.includes("个触发点")) ?? "";
   expect(summary).toContain("41 个触发点");
-  expect(plotLabel(app)).toContain("触发点标记 0 µs");
-  expect(viewRange(app)).toBe("视图 0.00 µs – 409.50 µs");
+  expect(plotLabel(app)).toContain("触发点标记 0.000 µs");
+  expect(viewRange(app)).toBe("视图 0.000 µs – 409.500 µs");
   expect(app.texts().some((t) => t.includes("离线数据"))).toBe(false);
 
   await app.press("id:trigger-event-4");
-  await app.waitUntil(() => viewRange(app) !== "视图 0.00 µs – 409.50 µs", { timeout: 10_000 });
-  expect(viewRange(app)).toBe("视图 194.75 µs – 604.25 µs");
-  expect(plotLabel(app)).toContain("触发点标记 399.5 µs");
+  await app.waitUntil(() => viewRange(app) !== "视图 0.000 µs – 409.500 µs", { timeout: 10_000 });
+  expect(viewRange(app)).toBe("视图 194.750 µs – 604.250 µs");
+  expect(plotLabel(app)).toContain("触发点标记 399.500 µs");
 });
 
 test("offline trigger search supports advanced pulse width mode", async () => {
@@ -1829,7 +2142,7 @@ test("offline trigger search supports advanced pulse width mode", async () => {
   await app.clear("id:trigger-value2-0");
   await app.type("id:trigger-value2-0", "40");
   await app.waitUntil(
-    () => (app.accessibility("id:trigger-event-0")?.label ?? "").includes("149.5 µs"),
+    () => (app.accessibility("id:trigger-event-0")?.label ?? "").includes("149.500 µs"),
     { timeout: 20_000 },
   );
   expect(app.accessibility("id:trigger-op1-0-0")?.selected).toBe(true);
@@ -2006,8 +2319,8 @@ test("compare and report panel shows channel differences and exports JSON and CS
     timeout: 20_000,
   });
   expect(app.texts().some((text) => text === "B − A")).toBe(true);
-  expect(app.texts().some((text) => text.includes("1.8765 V"))).toBe(true);
-  expect(app.texts().some((text) => text.includes("-0.87652 V (-46.7%)"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("1.877 V"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("-0.877 V (-46.710%)"))).toBe(true);
 
   await app.press("id:report-export-json");
   await app.waitUntil(
@@ -2031,7 +2344,7 @@ test("report panel switches channels from A/B selectors and swap button", async 
   await app.waitUntil(
     () =>
       app.texts().some((text) => text.includes("A · CH0")) &&
-      app.texts().some((text) => text.includes("-0.87652 V (-46.7%)")),
+      app.texts().some((text) => text.includes("-0.877 V (-46.710%)")),
     { timeout: 20_000 },
   );
   expect(app.shows("id:report-swap")).toBe(true);
@@ -2045,7 +2358,7 @@ test("report panel switches channels from A/B selectors and swap button", async 
     () =>
       app.texts().some((text) => text.includes("A · CH1")) &&
       app.texts().some((text) => text.includes("B · CH0")) &&
-      app.texts().some((text) => text.includes("+0.87652 V")),
+      app.texts().some((text) => text.includes("+0.877 V")),
     { timeout: 20_000 },
   );
   expect(app.accessibility("id:report-channel-a-1")?.selected).toBe(true);
@@ -2056,7 +2369,7 @@ test("report panel switches channels from A/B selectors and swap button", async 
   await app.waitUntil(
     () =>
       app.texts().some((text) => text.includes("A · CH0")) &&
-      app.texts().some((text) => text.includes("-0.87652 V")),
+      app.texts().some((text) => text.includes("-0.877 V")),
     { timeout: 20_000 },
   );
   expect(app.accessibility("id:report-channel-a-0")?.selected).toBe(true);
@@ -2067,7 +2380,7 @@ test("report panel switches channels from A/B selectors and swap button", async 
   await app.waitUntil(
     () =>
       app.texts().some((text) => text.includes("B · CH2")) &&
-      app.texts().some((text) => text.includes("-1.8765 V (-100.0%)")),
+      app.texts().some((text) => text.includes("-1.877 V (-100.000%)")),
     { timeout: 20_000 },
   );
   expect(app.accessibility("id:report-channel-a-0")?.selected).toBe(true);
@@ -2215,7 +2528,7 @@ test("pin measurements excludes locked levels from snaps and constrains corner r
   await addLine(app, addY);
   await addLine(app, "编辑 Y1…");
   await app.clear("id:guide-voltage");
-  await app.type("id:guide-voltage", "1 V");
+  await app.type("id:guide-voltage", "1.000 V");
   await app.press("id:guide-save");
   await app.press("id:guide-close");
   await addLine(app, addY);
@@ -2383,7 +2696,7 @@ test("waveform annotations bookmark reads interpolated voltage and separates lab
   const anchor = annotations(app)[0].points[0];
   expect(Math.abs(anchor.time - 199.5)).toBeLessThan(0.0001);
   expect(Math.abs(anchor.value - 2)).toBeLessThan(0.0001);
-  expect(plotLabel(app)).toContain("199.5 µs");
+  expect(plotLabel(app)).toContain("199.500 µs");
   await dragPlot(app, x + 54, y - 35, x + 90, y - 55);
   expect(annotations(app)[0].points[0]).toEqual(anchor);
   expect(annotations(app)[0].offset.x).toBeGreaterThan(0);
@@ -2480,7 +2793,7 @@ test("scope gate follows precise time guides and never substitutes the whole tra
 test("scope gate shows microvolt readings without rounding them to zero", async () => {
   const app = await openUploadedScope("small.csv", makeMicrovoltCsv(401));
   await app.press("id:stats-toggle");
-  await app.waitUntil(() => app.texts().some(s => s.includes("Vpp 24.6 µV") && s.includes("Vmin -12.3 µV")));
+  await app.waitUntil(() => app.texts().some(s => s.includes("Vpp 24.600 µV") && s.includes("Vmin -12.300 µV")));
 });
 
 test("scope gate keeps pinned ranges isolated across hide, undo and redo", async () => {
@@ -2526,14 +2839,14 @@ test("scope gate sample snap wins over distant crossings and undo skips intermed
   await onlyChannel(app, 0);
   await addLine(app, addY);
   await addLine(app, addX);
-  await app.waitUntil(() => plotLabel(app).includes("X1 199.5 µs"));
+  await app.waitUntil(() => plotLabel(app).includes("X1 199.500 µs"));
   const { width, height } = app.layout("id:scope-plot")!;
   await dragPlot(app, width * 199.5 / 400, height * 0.2, width * 224.3 / 400, height * 0.2);
-  await app.waitUntil(() => plotLabel(app).includes("X1 224 µs"));
+  await app.waitUntil(() => plotLabel(app).includes("X1 224.000 µs"));
   await app.keyboard.press("mod+z");
-  expect(plotLabel(app)).toContain("X1 199.5 µs");
+  expect(plotLabel(app)).toContain("X1 199.500 µs");
   await app.keyboard.press("mod+shift+z");
-  expect(plotLabel(app)).toContain("X1 224 µs");
+  expect(plotLabel(app)).toContain("X1 224.000 µs");
 });
 
 const openLinkedPair = async () => {
@@ -2598,7 +2911,7 @@ test("precision scope endpoints and report follow the selected measurement range
   await chooseMeasurementRange(app, 3);
   await app.waitFor("id:endpoints-0");
   expect(app.shows("id:endpoints-1")).toBe(true);
-  expect(app.texts()).toContain("-4 V");
+  expect(app.texts()).toContain("-4.000 V");
   await app.press("id:endpoints-0");
   expect(app.accessibility("id:endpoints-0")?.selected).toBe(true);
   await app.press("id:endpoints-1");
@@ -2607,10 +2920,10 @@ test("precision scope endpoints and report follow the selected measurement range
   await app.press("id:measure-levels");
   await app.press("id:levels-20");
   await app.press("id:levels-save");
-  await app.waitUntil(() => app.texts().some(s => s.includes("20 / 50 / 80%")));
+  await app.waitUntil(() => app.texts().some(s => s.includes("20.000 / 50.000 / 80.000%")));
   await app.press("id:report-toggle");
   await app.waitFor("id:report-metric-Vpp");
-  expect(app.texts().some(s => s.includes("X1 ↔ X2") && s.includes("160 µs"))).toBe(true);
+  expect(app.texts().some(s => s.includes("X1 ↔ X2") && s.includes("160.000 µs"))).toBe(true);
   expect(app.accessibility("id:report-exact")?.selected).toBe(true);
   await app.press("id:report-view");
   await app.waitUntil(() => app.texts().some(s => s.includes("401 / 401")));
@@ -2625,7 +2938,7 @@ test("precision scope extrema and reference level editing", async () => {
   await app.press("id:measure-levels");
   await app.press("id:levels-v");
   await app.clear("id:level-low");
-  await app.type("id:level-low", "2 V");
+  await app.type("id:level-low", "2.000 V");
   await app.press("id:levels-save");
   expect(app.shows("id:level-low")).toBe(true);
   await app.clear("id:level-low");
@@ -2643,9 +2956,9 @@ test("precision scope paged search and signed propagation delay", async () => {
     [i + "e-6", i%20 >= 3 && i%20 < 13 ? 1 : 0, i%20 >= 4 && i%20 < 14 ? 1 : 0].join(",")).join("\n");
   const app = await openUploadedScope("delay.csv", csv + "\n");
   await app.press("id:report-toggle");
-  await app.waitUntil(() => app.texts().some(s => s.includes("1 µs") && s.includes("18.00°")));
+  await app.waitUntil(() => app.texts().some(s => s.includes("1.000 µs") && s.includes("18.000°")));
   await app.press("id:report-swap");
-  await app.waitUntil(() => app.texts().some(s => s.includes("-1 µs") && s.includes("-18.00°")));
+  await app.waitUntil(() => app.texts().some(s => s.includes("-1.000 µs") && s.includes("-18.000°")));
   await app.press("id:trigger-toggle");
   await app.waitFor("id:trigger-next");
   expect(app.texts()).toContain("601 个触发点");

@@ -16,7 +16,8 @@
 - **Siglent**：`.bin`（Binary Format V0.1、V0.2、V1.0–V6.0，含 V4.0 8/16 位与 zoom 记录；旧 SDS1000X/SDS2000X 平台格式明确拒绝）。
 - **Rohde & Schwarz**：`.bin` XML 元数据 + 同名 `.Wfm.bin` 数据（RTP/RTO/RTM；int8/int16/float32/XYDOUBLEFLOAT；单次采集；多采集/历史导出明确拒绝）。元数据文件与配对数据文件需位于同一目录。
 - **Yokogawa**：单文件 ASCII 头 `.wfm`（32 位浮点数据位于文件尾）；`.hdr` + `.wvf` 配对（DL/WE TRACE/BLOCK 布局，有/无符号整数或浮点采样，解析首组首块）。
-- **暂不支持**：`.xlsx`、`.mat`、`.psdata`、HDF5、交互式列映射对话框。FastFrame/序列采集的多个分段、Siglent 数学/数字通道、Keysight/R&S 历史分段等仅保留明确支持的主记录，或在无法保持单一公共时间轴时直接报错，不静默拼接。
+- **HDF5**：`.h5` / `.hdf5`，通过纯 Rust `hdf5-pure` 读取（支持分块与 gzip/shuffle 压缩数据集）。同一遍历器覆盖三种常见布局：Keysight InfiniiVision（`ChannelN/data` 数据集 + 组属性 `horizontal_interval`/`vertical_gain`/`vertical_offset`，电压 = raw×gain−offset）、Keysight Infiniium（`Waveforms/Channel N/Channel NData` + `XInc`/`XOrg`/`YInc`/`YOrg`）以及通用布局（`time` 数据集推导时间轴 + 其余一维数值数据集为通道）。波形类型为直方图、`YUnits=Hits` 或 `Digital N` 组内的通道会被跳过；多通道采样间隔不一致时明确拒绝。
+- **暂不支持**：`.xlsx`、`.mat`、`.psdata`、交互式列映射对话框。FastFrame/序列采集的多个分段、Siglent 数学/数字通道、Keysight/R&S 历史分段等仅保留明确支持的主记录，或在无法保持单一公共时间轴时直接报错，不静默拼接。
 
 二进制格式的通道统一输出为内部伏特值；时间轴仍以第一条有效采样为 0（文件中的负起始时间被平移掉），采样单位换算为微秒后写入 `.wfm`。所有解析器都通过同一个分块写入器生成 `.wfm` 与 M4 min/max 金字塔，不把整份二进制文件读入内存。
 
@@ -42,7 +43,8 @@
 - Rigol：RigolWFM 的 KSY 定义与官方 DHO/MSO 手册；真实 DS1054Z、DS1102E、MSO5000 样本已用于验证。
 - Siglent：Siglent 官方应用笔记《How to Extract Data from the Binary File of SIGLENT Oscilloscope》及 RigolWFM 各版本定义。
 - R&S：RigolWFM RTP XML/`Wfm.bin` 规范；Yokogawa：RigolWFM 单文件 `.wfm` 与 DL/WE `.hdr`/`.wvf` 规范。
-- 所有格式均在 Rust `wave::formats` 中实现并有合成样本测试（见 `ext/waveform-viewer-native/src/wave/tests.rs`）。
+- HDF5：Keysight 官方 [HDF5 Schema for Infiniium Oscilloscope Data](https://helpfiles.keysight.com/csg/d9300a/Help/Infiniium-UG/Content/Topics/Files/HDF5_Schema.htm) 与 InfiniiVision H5 导入说明（`horizontal_interval`/`vertical_gain`/`vertical_offset`）；解析使用纯 Rust `hdf5-pure`，测试夹具由 h5py 生成（含 gzip+shuffle 压缩分块）并随仓库提供。
+- 所有格式均在 Rust `wave::formats` 中实现并有合成样本测试（见 `ext/waveform-viewer-native/src/wave/tests.rs` 与 `wave/formats/hdf5_wave.rs`）。
 
 ## 2. 时域自动测量
 

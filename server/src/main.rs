@@ -35,6 +35,9 @@ struct AppState {
     upload_dir: Arc<PathBuf>,
     chunk_size: u64,
     max_upload_bytes: u64,
+    // Public desktop download page URL handed to browsers via /api/config;
+    // validated at startup, None hides the download entry in the UI.
+    desktop_download_url: Option<Arc<String>>,
     // Bounded async slots: excess chunk writes wait on the semaphore instead of
     // spawning unlimited blocking work or buffering unlimited request bodies.
     upload_slots: Arc<Semaphore>,
@@ -127,12 +130,15 @@ struct PublicConfig {
     chunk_size: u64,
     #[serde(rename = "maxUploadBytes")]
     max_upload_bytes: u64,
+    #[serde(rename = "desktopDownloadUrl", skip_serializing_if = "Option::is_none")]
+    desktop_download_url: Option<String>,
 }
 
 async fn public_config(State(state): State<AppState>) -> Json<PublicConfig> {
     Json(PublicConfig {
         chunk_size: state.chunk_size,
         max_upload_bytes: state.max_upload_bytes,
+        desktop_download_url: state.desktop_download_url.as_deref().map(|url| url.clone()),
     })
 }
 
@@ -361,9 +367,13 @@ struct EngineConfig {
     math: Vec<MathSlot>,
     #[serde(default)]
     reference: Option<ReferenceConfig>,
+    /// Per-channel time skews in microseconds (physical, math, reference).
+    #[serde(default)]
+    skews: Vec<f64>,
 }
 
 fn configure_wave(wave: &mut WaveFile, state: &AppState, config: &EngineConfig) {
+    wave.set_skews(config.skews.clone());
     for slot in 0..2 {
         if let Some(cfg) = config.math.get(slot) {
             wave.set_math_channel(
@@ -1374,6 +1384,7 @@ async fn main() {
         upload_dir: Arc::new(upload_dir),
         chunk_size: app_config.chunk_size,
         max_upload_bytes: app_config.max_upload_bytes,
+        desktop_download_url: app_config.desktop_download_url.map(Arc::new),
         upload_slots: Arc::new(Semaphore::new(app_config.max_concurrent_uploads)),
         conversion_slots: Arc::new(Semaphore::new(app_config.max_concurrent_conversions)),
         query_slots: Arc::new(Semaphore::new(app_config.max_concurrent_queries)),

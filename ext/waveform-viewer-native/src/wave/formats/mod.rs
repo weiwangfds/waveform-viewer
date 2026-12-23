@@ -1,5 +1,6 @@
 //! Oscilloscope waveform format detection and conversion into `.wfm`.
 
+mod hdf5_wave;
 mod keysight;
 mod lecroy;
 mod rigol;
@@ -55,6 +56,13 @@ pub(crate) fn convert_file(source_path: &str, dest_path: &str) -> Result<Vec<f64
             let prefix = read_prefix(&mut file, 64 * 1024)?;
             let ext = extension_lower(source);
             let lower_source = source.to_ascii_lowercase();
+
+            // HDF5 capture exports (Keysight/LeCroy .h5): the 8-byte signature
+            // sits at offset 0 or after a user block inside the prefix.
+            let hdf5_probe = &prefix[..prefix.len().min(8192)];
+            if has_bytes(hdf5_probe, b"\x89HDF\r\n\x1a\n") || matches!(ext.as_str(), "h5" | "hdf5") {
+                return hdf5_wave::parse_h5(source, tmp_path, tmp_base, size, mtime, key);
+            }
 
             // Strong binary signatures first, independent of extension.
             if prefix.len() >= 8
@@ -147,7 +155,7 @@ pub(crate) fn convert_file(source_path: &str, dest_path: &str) -> Result<Vec<f64
                 return ingest_csv(file, tmp_path, tmp_base, size, mtime, key);
             }
             Err(format!(
-                "无法识别波形格式（{}）。支持 CSV/TSV/TXT、Tektronix ISF/WFM、Keysight AGxx BIN、Teledyne LeCroy TRC、Rigol DS1000E/DS1000Z/DHO/MSO BIN/WFM、Siglent BIN、Rohde & Schwarz RTP BIN 与 Yokogawa WFM/HDR+WVF",
+                "无法识别波形格式（{}）。支持 CSV/TSV/TXT、Tektronix ISF/WFM、Keysight AGxx BIN、Teledyne LeCroy TRC、Rigol DS1000E/DS1000Z/DHO/MSO BIN/WFM、Siglent BIN、Rohde & Schwarz RTP BIN、Yokogawa WFM/HDR+WVF 与 HDF5 (.h5)",
                 if source.is_empty() { "未知文件" } else { source }
             ))
         },

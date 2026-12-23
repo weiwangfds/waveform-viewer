@@ -19,6 +19,7 @@
   "capabilities": {
     "homeDir": true,
     "picker": true,
+    "application": true,
     "openUrl": { "schemes": ["https"] },
     "host": ["waveform.*"],
     "network": {

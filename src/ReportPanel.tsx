@@ -81,7 +81,7 @@ export function ReportPanel(props: ReportPanelProps) {
   const delayLabel = () => {
     const item = delay();
     return t("measure.delay") + "   " + (item ? formatTimeAdaptive(item.delayUs, 6) +
-      "   ·   " + (item.lagDegrees === null ? "—" : item.lagDegrees.toFixed(2) + "°") : "—");
+      "   ·   " + (item.lagDegrees === null ? "—" : item.lagDegrees.toFixed(3) + "°") : "—");
   };
   const status = signal<{ kind: "info" | "error"; text: string } | null>(null);
   const exporting = signal(false);
@@ -348,14 +348,14 @@ export function ReportPanel(props: ReportPanelProps) {
         cx.fillText("Waveform Viewer Report", 44, 34);
         cx.fillStyle = "#496576";
         cx.font = "13px system-ui";
-        cx.fillText(`Source: ${report.source || "—"}    Range: ${report.range.startUs} – ${report.range.endUs} µs`, 44, 76);
+        cx.fillText(`Source: ${report.source || "—"}    Range: ${report.range.startUs.toFixed(3)} – ${report.range.endUs.toFixed(3)} µs`, 44, 76);
         cx.fillText(
           `Sample rate: ${report.sampleRateHz ? formatFrequencyHz(report.sampleRateHz) : "—"}    Generated: ${report.generatedAt}`,
           44,
           96,
         );
         cx.fillText(`Samples: ${report.measurement.used}/${report.measurement.total}    Levels: ${settingsText(report.measurement)}`, 44, 114);
-        if (report.firstEdge) cx.fillText(`First ${report.firstEdge.edge} B-A: ${formatTimeAdaptive(report.firstEdge.delayUs, 6)}    Lag: ${report.firstEdge.lagDegrees?.toFixed(2) ?? "—"}°`, 44, 744);
+        if (report.firstEdge) cx.fillText(`First ${report.firstEdge.edge} B-A: ${formatTimeAdaptive(report.firstEdge.delayUs, 6)}    Lag: ${report.firstEdge.lagDegrees?.toFixed(3) ?? "—"}°`, 44, 744);
         const xA = 300;
         const xB = 500;
         const xD = 700;
@@ -386,7 +386,7 @@ export function ReportPanel(props: ReportPanelProps) {
           const diff = report.diff[metric.name];
           if (diff && diff.delta !== null) {
             const sign = diff.delta >= 0 ? "+" : "";
-            const relative = diff.relativePct !== null ? ` (${diff.relativePct >= 0 ? "+" : ""}${diff.relativePct.toFixed(2)}%)` : "";
+            const relative = diff.relativePct !== null ? ` (${diff.relativePct >= 0 ? "+" : ""}${diff.relativePct.toFixed(3)}%)` : "";
             cx.fillText(`${sign}${formatMetricValue(diff.delta, metric.unit)}${relative}`, xD, y);
           } else {
             cx.fillText("—", xD, y);
@@ -690,7 +690,7 @@ export function ReportPanel(props: ReportPanelProps) {
                           >
                             {Number.isFinite(delta)
                               ? `${delta >= 0 ? "+" : ""}${formatMetricValue(delta, metric.unit)}${
-                                  Number.isFinite(relative) ? ` (${relative >= 0 ? "+" : ""}${relative.toFixed(1)}%)` : ""
+                                  Number.isFinite(relative) ? ` (${relative >= 0 ? "+" : ""}${relative.toFixed(3)}%)` : ""
                                 }`
                               : "—"}
                           </Text>

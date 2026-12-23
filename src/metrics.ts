@@ -34,7 +34,8 @@ export function formatMetricValue(value: number | undefined, unit: string): stri
   const actual = value as number;
   if (unit === "Hz") return formatFrequencyHz(actual);
   if (unit === "µs") return formatTimeAdaptive(actual, 5);
-  if (unit === "%") return `${actual.toFixed(2)}%`;
-  if (unit === "V") return `${Number(actual.toPrecision(5))} V`;
-  return `${Number(actual.toPrecision(6))}`;
+  if (unit === "%") return `${actual.toFixed(3)}%`;
+  if (unit === "V") return `${actual.toFixed(3)} V`;
+  // Edge counts stay whole numbers; anything fractional keeps three decimals.
+  return Number.isInteger(actual) ? String(actual) : actual.toFixed(3);
 }

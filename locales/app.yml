@@ -93,6 +93,9 @@ app.file.deleted:
 app.file.deleteFailed:
   en: "Delete failed: %{error}"
   zh-CN: "删除失败：%{error}"
+app.file.missing:
+  en: "The shared waveform %{name} does not exist"
+  zh-CN: "分享的波形文件 %{name} 不存在"
 app.meta.saved:
   en: "Saved tags/remark for %{name}"
   zh-CN: "已保存 %{name} 的标签/备注"
@@ -102,18 +105,27 @@ library.title:
 library.subtitle:
   en: "Waveform library · Upload and manage offline captures"
   zh-CN: "波形文件库 · 上传并管理离线波形"
-library.githubLabel:
-  en: "GitHub repository"
-  zh-CN: "GitHub 项目主页"
-library.starPrompt:
-  en: "Waveform Viewer is free and open source. If it helps you, a GitHub star helps more engineers find it."
-  zh-CN: "Waveform Viewer 免费开源。如果它帮到了你，去 GitHub 点个 Star，让更多工程师看到它。"
-library.starAction:
-  en: "Star on GitHub"
-  zh-CN: "去 GitHub 点 Star"
-library.starLater:
-  en: "Later"
-  zh-CN: "稍后"
+library.downloadDesktop:
+  en: "Desktop app"
+  zh-CN: "下载桌面端"
+library.downloadDesktopLabel:
+  en: "Get the desktop app for macOS, Windows and Linux"
+  zh-CN: "获取 macOS / Windows / Linux 桌面版"
+library.searchPlaceholder:
+  en: "Search name, tag or remark"
+  zh-CN: "搜索文件名、标签或备注"
+library.searchClear:
+  en: "Clear search"
+  zh-CN: "清除搜索"
+library.searchEmpty:
+  en: "No matching files"
+  zh-CN: "没有匹配的文件"
+library.searchEmptyHint:
+  en: "Try a different name, tag or remark"
+  zh-CN: "换个文件名、标签或备注试试"
+library.uploadTarget:
+  en: "Upload to: %{folder}"
+  zh-CN: "上传到：%{folder}"
 library.storageLocation:
   en: "Storage location"
   zh-CN: "存储位置"
@@ -127,8 +139,11 @@ library.uploadTitle:
   en: "Upload waveforms"
   zh-CN: "上传波形"
 library.uploadHint:
-  en: "Choose CSV/TSV/TXT or oscilloscope binary files (ISF, WFM, TRC, AGxx BIN, Rigol, Siglent, R&S, Yokogawa); Rust builds the waveform pyramid in the background"
-  zh-CN: "选择 CSV/TSV/TXT 或示波器二进制文件（ISF、WFM、TRC、AGxx BIN、Rigol、Siglent、R&S、Yokogawa），由 Rust 后台流式预计算波形金字塔并加入列表"
+  en: "Choose CSV/TSV/TXT or oscilloscope binary files (ISF, WFM, TRC, AGxx BIN, Rigol, Siglent, R&S, Yokogawa, HDF5); Rust builds the waveform pyramid in the background"
+  zh-CN: "选择 CSV/TSV/TXT 或示波器二进制文件（ISF、WFM、TRC、AGxx BIN、Rigol、Siglent、R&S、Yokogawa、HDF5），由 Rust 后台流式预计算波形金字塔并加入列表"
+library.dropHint:
+  en: "…or drag & drop captures straight from your file manager"
+  zh-CN: "……也可以把波形文件直接拖进本窗口上传"
 library.uploadLabel:
   en: "Upload waveforms"
   zh-CN: "上传波形"
@@ -537,6 +552,30 @@ viewer.finish:
 viewer.cancelRename:
   en: "Cancel rename"
   zh-CN: "取消重命名"
+viewer.setSkew:
+  en: "Set time skew (deskew)…"
+  zh-CN: "设置时移（skew）…"
+viewer.clearSkew:
+  en: "Clear time skew"
+  zh-CN: "清除时移"
+viewer.skewLabel:
+  en: "%{channel} skew %{value}. Click to change"
+  zh-CN: "%{channel} 时移 %{value}，点击修改"
+viewer.editSkew:
+  en: "Edit time skew"
+  zh-CN: "修改时移"
+viewer.skewEditor:
+  en: "%{channel} time skew"
+  zh-CN: "%{channel} 时间偏移（skew）"
+viewer.skewPlaceholder:
+  en: "e.g. 5 ns"
+  zh-CN: "如 5 ns"
+viewer.skewHint:
+  en: "Positive moves right, negative left · ps, ns, µs, ms, s (bare is µs)"
+  zh-CN: "正值向右、负值向左 · 支持 ps / ns / µs / ms / s（不带单位按 µs）"
+viewer.skewInvalid:
+  en: "Enter a time such as 5 ns or -1.5 us"
+  zh-CN: "请输入有效时间，如 5 ns 或 -1.5 us"
 viewer.loadFailed:
   en: "Load failed: %{error}"
   zh-CN: "加载失败：%{error}"
@@ -1237,8 +1276,8 @@ sop.notes.m4:
   en: "Text — click to place and type right away; double-click to change text, color or size."
   zh-CN: "文字 — 点击放置并直接输入；双击可改文字、颜色与字号。"
 sop.notes.m5:
-  en: "Bookmark — records the spot's time and voltage readout (e.g. CH0 · 5.87 µs · -491 mV); click it in the list to jump there."
-  zh-CN: "书签 — 记录点位的时间与电压读数（如 CH0 · 5.87 µs · -491 mV），列表里点击可跳转定位。"
+  en: "Bookmark — records the spot's time and voltage readout (e.g. CH0 · 5.870 µs · -491.000 mV); click it in the list to jump there."
+  zh-CN: "书签 — 记录点位的时间与电压读数（如 CH0 · 5.870 µs · -491.000 mV），列表里点击可跳转定位。"
 sop.notes.m6:
   en: "Arrow / line — drag to draw a pointer; drag its ends or body to adjust."
   zh-CN: "箭头/直线 — 拖动绘制指向图形；拖动端点或主体可调整。"

@@ -63,7 +63,7 @@ export function AutoMeasurePanel(props: AutoMeasurePanelProps) {
   const timing = signal(false);
   const endpoint = (row: AutoMeasureRow, first: boolean) => row.values[first !== !!props.stats()?.pair?.reversed ? 20 : 21];
   const emphasize = (ch: number) => props.highlight.set(props.highlight() === ch ? null : ch);
-  const voltage = (v: number) => v === 0 ? "0 V" : Number.isFinite(v) ? scaledVoltage(v, voltageUnitFor(v, v)) : "—";
+  const voltage = (v: number) => v === 0 ? "0.000 V" : Number.isFinite(v) ? scaledVoltage(v, voltageUnitFor(v, v)) : "—";
   const column = { flex: 1, fontSize: 11, color: token("foreground") };
   const options = computed(() => [
     { id: null, label: t("scope.gateView") },
@@ -249,7 +249,7 @@ export function AutoMeasurePanel(props: AutoMeasurePanelProps) {
                             style={{ fontSize: 10, fontVariant: ["tabular-nums"], color: token("foreground") }}
                           >
                             {`Freq ${formatFrequencyHz(values()[5] ?? NaN)} · Duty ${
-                              Number.isFinite(values()[6]) ? `${(values()[6] as number).toFixed(1)}%` : "—"
+                              Number.isFinite(values()[6]) ? `${(values()[6] as number).toFixed(3)}%` : "—"
                             }`}
                           </Text>
                           <Text
@@ -281,9 +281,9 @@ export function AutoMeasurePanel(props: AutoMeasurePanelProps) {
                             style={{ fontSize: 10, fontVariant: ["tabular-nums"], color: token("foreground") }}
                           >
                             {`Overshoot ${
-                              Number.isFinite(values()[16]) ? `${(values()[16] as number).toFixed(2)}%` : "—"
+                              Number.isFinite(values()[16]) ? `${(values()[16] as number).toFixed(3)}%` : "—"
                             } · Preshoot ${
-                              Number.isFinite(values()[17]) ? `${(values()[17] as number).toFixed(2)}%` : "—"
+                              Number.isFinite(values()[17]) ? `${(values()[17] as number).toFixed(3)}%` : "—"
                             }`}
                           </Text>
                           <Text

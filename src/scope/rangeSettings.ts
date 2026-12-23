@@ -30,17 +30,11 @@ export function voltageUnitFor(min: number, max: number): VoltageUnit {
   return VOLTAGE_STEPS.find((unit) => widest >= unit.scale) ?? NANOVOLTS;
 }
 
-/** A voltage in `unit`, to three significant digits and without trailing zeros: 0.6369 V -> "637 mV", 4 -> "4 V". */
+/** A voltage in `unit`, fixed to three decimal places: 0.6369 V -> "636.900 mV", 4 -> "4.000 V". */
 export function formatVoltage(value: number, unit: VoltageUnit): string {
   if (!Number.isFinite(value)) return "–";
   const scaled = value / unit.scale;
-  let text = "0";
-  if (scaled !== 0) {
-    const decimals = Math.max(0, Math.min(6, 2 - Math.floor(Math.log10(Math.abs(scaled)))));
-    text = scaled.toFixed(decimals);
-    if (text.includes(".")) text = text.replace(/0+$/, "").replace(/\.$/, "");
-  }
-  return `${text} ${unit.suffix}`;
+  return `${scaled.toFixed(3)} ${unit.suffix}`;
 }
 
 const RANGE_STORAGE_PREFIX = "waveform-ranges:";

@@ -64,6 +64,29 @@ export function channelIds(channels: number): number[] {
 
 export const mathRevision = signal(0);
 
+/** Per-channel skews in microseconds (index = physical channel; missing = 0).
+ * Positive shifts that channel right (later), negative left (earlier). */
+export const channelSkews = signal<number[]>([]);
+
+/** The active skew for `channel`, in microseconds; virtual channels have none. */
+export function skewForChannel(channel: number): number {
+  const value = channelSkews()[channel];
+  return Number.isFinite(value) && value !== 0 ? value : 0;
+}
+
+/** Replaces the active skews, pushes them to the engine (math channels
+ * resample their operands by them) and bumps the analysis revision so panels
+ * rerun. */
+export function applyChannelSkews(next: number[]): void {
+  channelSkews.set(next);
+  mathRevision.update((value) => value + 1);
+  try {
+    activeWave?.setSkews(next);
+  } catch {
+    // The wave file may be between loads.
+  }
+}
+
 export interface MathConfig {
   enabled: boolean;
   op: number;
@@ -258,9 +281,15 @@ export const store = {
   },
   valuesAt(time: number): number[] {
     dataRevision();
-    if (!activeWave) return [];
+    const wave = activeWave;
+    if (!wave) return [];
     try {
-      return activeWave.valuesAt(time);
+      const values = wave.valuesAt(time);
+      if (!channelSkews().some((value) => Number.isFinite(value) && value !== 0)) return values;
+      return values.map((value, channel) => {
+        const skew = skewForChannel(channel);
+        return skew === 0 ? value : wave.sample(channel, time - skew);
+      });
     } catch {
       return [];
     }
@@ -283,9 +312,14 @@ export const store = {
   ): string {
     dataRevision();
     if (!activeWave) return "";
-    if (requireCurrent) return activeWave.trace(channel, traceOptions(options), true);
+    // Shift the requested source window by the channel's skew: the trace
+    // renderer maps source time to pixels against this window, so the path
+    // lands shifted by the skew on the shared display axis.
+    const skew = skewForChannel(channel);
+    const shifted = skew === 0 ? options : { ...options, x0: options.x0 - skew, x1: options.x1 - skew };
+    if (requireCurrent) return activeWave.trace(channel, traceOptions(shifted), true);
     try {
-      return activeWave.trace(channel, traceOptions(options));
+      return activeWave.trace(channel, traceOptions(shifted));
     } catch {
       return "";
     }
@@ -311,16 +345,57 @@ export interface MeasurementResult {
 
 // Matches measure::DETAIL_FIELDS. The first 20 fields retain the original metric order.
 const DETAIL_FIELDS = 59;
+
+// Time-valued fields inside one detailed stats record: each timing block ends
+// with the time its minimum and maximum occurred (2 fields at +5/+6), and the
+// last two fields are the first rising/falling edge times.
+const STATS_TIME_FIELDS: number[] = [
+  ...[0, 1, 2, 3, 4].flatMap((block) => [22 + block * 7 + 5, 22 + block * 7 + 6]),
+  DETAIL_FIELDS - 2,
+  DETAIL_FIELDS - 1,
+];
+
 export async function computeChannelStats(channels: number[], x0: number, x1: number, settings: MeasurementSettings): Promise<MeasurementResult> {
   const wave = activeWave;
   const failed = { rows: [], total: 0, used: 0 };
   if (!wave || !channels.length) return failed;
   try {
-    const flat = await wave.stats(channels, x0, x1, [Number(settings.exact), Number(settings.absolute), ...settings.levels, settings.hysteresis]);
-    if (wave !== activeWave || flat.length !== 2 + channels.length * DETAIL_FIELDS) return failed;
-    const rows = channels.map((_, i) => flat.slice(2 + i*DETAIL_FIELDS, 2 + (i+1)*DETAIL_FIELDS)
-      .map(value => Number.isFinite(value) ? value : NaN));
-    return { rows, total: flat[0], used: flat[1] };
+    const options = [Number(settings.exact), Number(settings.absolute), ...settings.levels, settings.hysteresis];
+    // Channels with different skews cover different source ranges, so stats
+    // run once per skew group over the shifted window; the time-valued fields
+    // of each row move back onto the shared display axis.
+    const groups = new Map<number, number[]>();
+    for (const channel of channels) {
+      const skew = skewForChannel(channel);
+      const group = groups.get(skew);
+      if (group) group.push(channel);
+      else groups.set(skew, [channel]);
+    }
+    const rowByChannel = new Map<number, number[]>();
+    let total = 0;
+    let used = 0;
+    let headerSet = false;
+    for (const [skew, group] of groups) {
+      const flat = await wave.stats(group, x0 - skew, x1 - skew, options);
+      if (wave !== activeWave || flat.length !== 2 + group.length * DETAIL_FIELDS) return failed;
+      if (!headerSet) {
+        total = flat[0];
+        used = flat[1];
+        headerSet = true;
+      }
+      for (let i = 0; i < group.length; i += 1) {
+        const row = flat.slice(2 + i * DETAIL_FIELDS, 2 + (i + 1) * DETAIL_FIELDS)
+          .map(value => Number.isFinite(value) ? value : NaN);
+        if (skew !== 0) {
+          for (const field of STATS_TIME_FIELDS) {
+            if (Number.isFinite(row[field])) row[field] += skew;
+          }
+        }
+        rowByChannel.set(group[i], row);
+      }
+    }
+    const rows = channels.map((channel) => rowByChannel.get(channel) ?? new Array<number>(DETAIL_FIELDS).fill(NaN));
+    return { rows, total, used };
   } catch {
     return failed;
   }
@@ -343,8 +418,10 @@ export async function computeChannelSpectrum(
   ) {
     return [];
   }
+  // Sample the window the channel's skew places on the display axis.
+  const skew = skewForChannel(channel);
   try {
-    return await wave.spectrum(channel, x0, x1, window);
+    return await wave.spectrum(channel, x0 - skew, x1 - skew, window);
   } catch {
     return [];
   }
@@ -360,7 +437,26 @@ export async function computeTriggerEvents(
   const wave = activeWave;
   if (!wave || !conditions.length) return [];
   try {
-    return await wave.triggerSearch(conditions, logic, x0, x1, page);
+    // Condition records start with the channel index; trigger search samples
+    // every condition on the shared row grid, so a skew shift is exact when
+    // all condition channels carry the same skew. Mixed skews search the raw
+    // grid (their cross-channel alignment is not expressible scan-wide).
+    const width = conditions.length % 10 === 0 ? 10 : conditions.length % 6 === 0 ? 6 : 0;
+    let common = 0;
+    let mixed = width === 0;
+    if (!mixed) {
+      common = skewForChannel(conditions[0]);
+      for (let i = width; i < conditions.length; i += width) {
+        if (skewForChannel(conditions[i]) !== common) {
+          mixed = true;
+          break;
+        }
+      }
+    }
+    if (mixed || common === 0) return await wave.triggerSearch(conditions, logic, x0, x1, page);
+    const values = await wave.triggerSearch(conditions, logic, x0 - common, x1 - common, page);
+    // First value is the total event count; the rest are display-axis times.
+    return values.map((value, index) => (index === 0 ? value : value + common));
   } catch {
     return [];
   }
@@ -383,8 +479,9 @@ export async function computeChannelHistogram(
   ) {
     return [];
   }
+  const skew = skewForChannel(channel);
   try {
-    return await wave.histogram(channel, x0, x1, bins);
+    return await wave.histogram(channel, x0 - skew, x1 - skew, bins);
   } catch {
     return [];
   }
@@ -440,14 +537,14 @@ function timeUnitForSpan(spanUs: number): { name: string; perUs: number } {
 
 export function formatTimeValue(us: number, spanUs: number): string {
   const unit = timeUnitForSpan(spanUs);
-  return `${(us * unit.perUs).toFixed(2)} ${unit.name}`;
+  return `${(us * unit.perUs).toFixed(3)} ${unit.name}`;
 }
 
-/** Formats a single time value with an automatically chosen s/ms/µs/ns/ps unit and readable precision. */
-export function formatTimeAdaptive(us: number, significantDigits?: number): string {
+/** Formats a single time value with an automatically chosen s/ms/µs/ns/ps unit, fixed to three decimals. */
+export function formatTimeAdaptive(us: number, _significantDigits?: number): string {
   if (!Number.isFinite(us)) return "—";
   const abs = Math.abs(us);
-  if (abs === 0) return "0 µs";
+  if (abs === 0) return "0.000 µs";
   let value = us;
   let unit = "µs";
   if (abs >= 1e6) {
@@ -463,10 +560,7 @@ export function formatTimeAdaptive(us: number, significantDigits?: number): stri
     value = us * 1e3;
     unit = "ns";
   }
-  if (significantDigits) return `${Number(value.toPrecision(significantDigits))} ${unit}`;
-  const magnitude = Math.abs(value);
-  const decimals = magnitude >= 1000 ? 0 : magnitude >= 100 ? 1 : magnitude >= 10 ? 2 : magnitude >= 1 ? 3 : 4;
-  return `${value.toFixed(decimals)} ${unit}`;
+  return `${value.toFixed(3)} ${unit}`;
 }
 
 export function formatFrequencyHz(hz: number): string {
@@ -489,31 +583,65 @@ export function timeAxis(x0: number, x1: number, width: number): TimeAxis {
   const power = Math.pow(10, Math.floor(Math.log10(raw)));
   const fraction = raw / power;
   const step = (fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10) * power;
-  let decimals = 0;
-  let scaled = step;
-  while (scaled < 1 && decimals < 5) {
-    scaled *= 10;
-    decimals++;
-  }
   const ticks: TimeTick[] = [];
   const start = Math.ceil(d0 / step - 1e-9) * step;
   for (let i = 0; i < 200; i++) {
     const displayValue = start + i * step;
     if (displayValue > d1 + step * 1e-6) break;
     const shown = Math.abs(displayValue) < step * 1e-9 ? 0 : displayValue;
-    ticks.push({ value: shown / unit.perUs, label: `${shown.toFixed(decimals)} ${unit.name}` });
+    ticks.push({ value: shown / unit.perUs, label: `${shown.toFixed(3)} ${unit.name}` });
   }
   return { unit: unit.name, ticks };
 }
 
-export function snapGuide(time: number, range: [number, number], targets: number[]): Promise<number[]> {
-  return activeWave ? activeWave.snapGuide(time, range[0], range[1], targets) : Promise.resolve([]);
+export async function snapGuide(time: number, range: [number, number], targets: number[]): Promise<number[]> {
+  const wave = activeWave;
+  if (!wave) return [];
+  const pairs = Math.floor(targets.length / 2);
+  if (pairs === 0) return wave.snapGuide(time, range[0], range[1], targets);
+  // Targets carry [channel, voltage] pairs; channels with different skews
+  // search shifted source windows, so group them and keep their pair indices.
+  const groups = new Map<number, { pairs: number[]; values: number[] }>();
+  for (let i = 0; i < pairs; i += 1) {
+    const skew = skewForChannel(targets[i * 2]);
+    let group = groups.get(skew);
+    if (!group) {
+      group = { pairs: [], values: [] };
+      groups.set(skew, group);
+    }
+    group.pairs.push(i);
+    group.values.push(targets[i * 2], targets[i * 2 + 1]);
+  }
+  if (groups.size === 1) {
+    const [skew, group] = [...groups.entries()][0];
+    if (skew === 0) return wave.snapGuide(time, range[0], range[1], targets);
+    const result = await wave.snapGuide(time - skew, range[0] - skew, range[1] - skew, group.values);
+    if (result.length < 2) return result;
+    const pair = result[1] >= 0 ? group.pairs[result[1]] : -1;
+    return [result[0] + skew, pair];
+  }
+  let best: number[] = [];
+  let distance = Infinity;
+  for (const [skew, group] of groups) {
+    const result = await wave.snapGuide(time - skew, range[0] - skew, range[1] - skew, group.values);
+    if (result.length < 2 || result[1] < 0) continue;
+    const candidate = [result[0] + skew, group.pairs[result[1]]];
+    const gap = Math.abs(candidate[0] - time);
+    if (gap < distance) {
+      distance = gap;
+      best = candidate;
+    }
+  }
+  if (best.length) return best;
+  // No crossing reachable: fall back to the shared-axis sample snap.
+  return wave.snapGuide(time, range[0], range[1], []);
 }
 
 export async function bookmarkSample(channel: number, time: number): Promise<number> {
   const wave = activeWave;
   if (!wave) return NaN;
-  const value = wave.sampleAt ? await wave.sampleAt(channel, time) : wave.sample(channel, time);
+  const shifted = time - skewForChannel(channel);
+  const value = wave.sampleAt ? await wave.sampleAt(channel, shifted) : wave.sample(channel, shifted);
   return wave === activeWave ? value : NaN;
 }
 
@@ -521,7 +649,7 @@ export function sampleChannel(channel: number, time: number): number {
   dataRevision();
   if (!activeWave) return NaN;
   try {
-    return activeWave.sample(channel, time);
+    return activeWave.sample(channel, time - skewForChannel(channel));
   } catch {
     return NaN;
   }
@@ -534,6 +662,8 @@ let prefetchNext: { wave: WaveEngine; opts: number[] } | null = null;
 export function prefetchView(x0: number, x1: number, width: number, density: number, center: number): void {
   const wave = activeWave;
   if (!wave || !(x1 > x0) || !(width > 0) || ![x0, x1, width, density, center].every(Number.isFinite)) return;
+  // Skewed channels query shifted windows the shared prefetch cannot warm.
+  if (channelSkews().some((value) => Number.isFinite(value) && value !== 0)) return;
   prefetchNext = { wave, opts: [x0, x1, width, density, center] };
   if (!prefetchBusy) void runPrefetch();
 }
@@ -569,6 +699,7 @@ export function ensureLoaded(path: string): Promise<void> {
   }
   meta.set(null);
   loadError.set(null);
+  channelSkews.set([]);
   return (async () => {
     try {
       const currentBackend = activeBackend();

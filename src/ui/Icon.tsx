@@ -27,7 +27,9 @@ export type IconName =
   | "refresh"
   | "popout"
   | "locate"
-  | "star"
+  | "search"
+  | "close"
+  | "download"
   | "folder"
   | "folderOpen"
   | "chevronRight"
@@ -337,19 +339,30 @@ export function Icon(props: IconProps) {
             line(11.8, 8, 14.6, 8);
             break;
           }
-          case "star": {
+          case "search": {
             cx.beginPath();
-            const outer = 6.2;
-            const inner = 2.7;
-            for (let i = 0; i < 10; i += 1) {
-              const radius = i % 2 === 0 ? outer : inner;
-              const angle = -Math.PI / 2 + (i * Math.PI) / 5;
-              const x = 8 + radius * Math.cos(angle);
-              const y = 8.3 + radius * Math.sin(angle);
-              if (i === 0) cx.moveTo(x, y);
-              else cx.lineTo(x, y);
-            }
-            cx.closePath();
+            cx.arc(7.2, 7.2, 4.3, 0, Math.PI * 2);
+            stroke();
+            line(10.4, 10.4, 13.6, 13.6);
+            break;
+          }
+          case "close": {
+            line(3.8, 3.8, 12.2, 12.2);
+            line(12.2, 3.8, 3.8, 12.2);
+            break;
+          }
+          case "download": {
+            line(8, 2.4, 8, 9.8);
+            cx.beginPath();
+            cx.moveTo(4.9, 7.2);
+            cx.lineTo(8, 10.3);
+            cx.lineTo(11.1, 7.2);
+            stroke();
+            cx.beginPath();
+            cx.moveTo(2.8, 10.8);
+            cx.lineTo(2.8, 13.2);
+            cx.lineTo(13.2, 13.2);
+            cx.lineTo(13.2, 10.8);
             stroke();
             break;
           }

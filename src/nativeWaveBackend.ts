@@ -30,6 +30,7 @@ function wrap(wave: WaveFile): WaveEngine {
     setMathChannel: (slot, enabled, op, a, b) =>
       wave.setMathChannel(slot, enabled, op, a, b),
     setReference: (enabled, path, channel) => wave.setReference(enabled, path, channel),
+    setSkews: (skews) => wave.setSkews(skews),
     dispose: () => wave.dispose(),
   };
 }

@@ -220,6 +220,7 @@ class WebWaveEngine implements WaveEngine {
   private readonly initialRanges: Array<[number, number]>;
   private readonly mathSlots: MathSlotConfig[];
   private referenceConfig: ReferenceConfig;
+  private skews: number[] = [];
   private configVersion = 0;
   private disposed = false;
   private readonly traceCache = new Map<string, TraceEntry>();
@@ -269,10 +270,11 @@ class WebWaveEngine implements WaveEngine {
     return `${this.apiBase}/files/${encodeURIComponent(this.id)}/${path}`;
   }
 
-  private configPayload(): { math: MathSlotConfig[]; reference: ReferenceConfig } {
+  private configPayload(): { math: MathSlotConfig[]; reference: ReferenceConfig; skews: number[] } {
     return {
       math: this.mathSlots.map((slot) => ({ ...slot })),
       reference: { ...this.referenceConfig },
+      skews: [...this.skews],
     };
   }
 
@@ -666,6 +668,12 @@ class WebWaveEngine implements WaveEngine {
     this.clearSyncCaches();
   }
 
+  setSkews(skews: number[]): void {
+    this.skews = skews.map((value) => (Number.isFinite(value) ? value : 0));
+    this.configVersion += 1;
+    this.clearSyncCaches();
+  }
+
   private clearSyncCaches(): void {
     for (const timer of this.traceTimers.values()) clearTimeout(timer);
     this.traceTimers.clear();
@@ -875,6 +883,8 @@ export async function fetchWebProgress(
 export interface WebUploadConfig {
   chunkSize: number;
   maxUploadBytes: number;
+  /** Public desktop download page URL; absent when the deployer unset it. */
+  desktopDownloadUrl?: string;
 }
 
 export async function fetchWebConfig(apiBase = "/api"): Promise<WebUploadConfig> {
@@ -894,6 +904,11 @@ export async function fetchWebConfig(apiBase = "/api"): Promise<WebUploadConfig>
       typeof payload.maxUploadBytes === "number" && payload.maxUploadBytes > 0
         ? payload.maxUploadBytes
         : 0,
+    desktopDownloadUrl:
+      typeof payload.desktopDownloadUrl === "string" &&
+      /^https?:\/\//i.test(payload.desktopDownloadUrl)
+        ? payload.desktopDownloadUrl
+        : undefined,
   };
 }
 

@@ -293,7 +293,7 @@ function GuideEditor(props: { line: Guide; panel: GuidePanelProps; dark: () => b
       <Input testID="guide-name" value={name()} autoFocus selectTextOnFocus onChange={e => name.set(e.value)}
         onSubmit={save} style={field} />
       <If when={line.axis === "x"}>
-        <Text style={mutedStyle}>{t("guide.time", { span: String(meta()?.span ?? 0) })}</Text>
+        <Text style={mutedStyle}>{t("guide.time", { span: (meta()?.span ?? 0).toFixed(3) })}</Text>
         <Input testID="guide-time" value={draft()} selectTextOnFocus onChange={e => draft.set(e.value)}
           onSubmit={save} style={field} />
       </If>

@@ -11,6 +11,8 @@ nsh-core = "0.10.0"
 nsh-base = { version = "0.10.0", default-features = false }
 rustfft = "6"
 flate2 = "1"
+# Pure-Rust HDF5 reader (no libhdf5) for Keysight/LeCroy .h5 waveform exports.
+hdf5-pure = { version = "0.48", features = ["deflate"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rusqlite = { version = "0.37", features = ["bundled"] }

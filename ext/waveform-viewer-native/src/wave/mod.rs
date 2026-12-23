@@ -491,6 +491,8 @@ pub struct WaveFile {
     header: Header,
     chunks: Vec<ChunkInfo>,
     math: [Option<MathChannel>; MATH_CHANNELS],
+    /// Per-channel time skews in microseconds (physical, math, then reference).
+    skews: Vec<f64>,
     reference: Option<ReferenceConfig>,
     reference_data: Option<ReferenceOpen>,
     time_cache: LruCache<usize, Vec<f64>>,
@@ -605,6 +607,15 @@ impl WaveFile {
         channel == channels + MATH_CHANNELS && self.reference.is_some()
     }
 
+    /// The active time skew for `channel` in microseconds (0 when unset).
+    fn skew_of(&self, channel: usize) -> f64 {
+        self.skews
+            .get(channel)
+            .copied()
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.0)
+    }
+
     fn ensure_reference(&mut self) -> Result<(), String> {
         if self.reference_data.is_some() {
             return Ok(());
@@ -683,6 +694,45 @@ impl WaveFile {
         data.values_for_times(config.channel, &times)
     }
 
+    /// Reference value at an arbitrary host time (used when the reference
+    /// channel carries a skew).
+    fn reference_value_at_time(&mut self, time: f64) -> Result<f64, String> {
+        if self.reference.is_none() {
+            return Ok(f64::NAN);
+        }
+        let config = self.reference.clone().unwrap();
+        if self.ensure_reference().is_err() {
+            return Ok(f64::NAN);
+        }
+        let Some(data) = self.reference_data.as_mut() else {
+            return Ok(f64::NAN);
+        };
+        Ok(data.value_at_time(config.channel, time).unwrap_or(f64::NAN))
+    }
+
+    /// Raw physical value of a math operand at the row's time shifted by the
+    /// operand channel's own skew (interpolated like `sample`).
+    fn math_operand_value(&mut self, channel: usize, index: usize) -> Result<f64, String> {
+        let skew = self.skew_of(channel);
+        if skew == 0.0 {
+            return self.value_at(channel, index);
+        }
+        let time = self.time_at(index)?;
+        Ok(self.sample(channel as f64, time - skew))
+    }
+
+    /// Reference value for the A−REF math operation at the row's time shifted
+    /// by the reference channel's own skew.
+    fn math_reference_value(&mut self, index: usize) -> Result<f64, String> {
+        let ref_channel = self.header.channels + MATH_CHANNELS;
+        let skew = self.skew_of(ref_channel);
+        if skew == 0.0 {
+            return self.reference_value_at_index(index);
+        }
+        let time = self.time_at(index)?;
+        self.reference_value_at_time(time - skew)
+    }
+
     fn value_at(&mut self, channel: usize, index: usize) -> Result<f64, String> {
         if index >= self.header.rows as usize {
             return Ok(f64::NAN);
@@ -696,9 +746,9 @@ impl WaveFile {
             if math.a >= channels || (math_needs_b(math.op) && math.b >= channels) {
                 return Ok(f64::NAN);
             }
-            let va = self.value_at(math.a, index)?;
+            let va = self.math_operand_value(math.a, index)?;
             if math_uses_ref(math.op) {
-                let reference = self.reference_value_at_index(index)?;
+                let reference = self.math_reference_value(index)?;
                 return Ok(f64::from(compute_math_with_ref(
                     math.op,
                     va as f32,
@@ -707,7 +757,7 @@ impl WaveFile {
                 )));
             }
             let vb = if math_needs_b(math.op) {
-                self.value_at(math.b, index)?
+                self.math_operand_value(math.b, index)?
             } else {
                 0.0
             };
@@ -904,6 +954,145 @@ impl WaveFile {
         Ok((lo, hi))
     }
 
+    /// Values of physical channel `channel` linearly resampled at arbitrary
+    /// source times in microseconds (clamped at the capture ends, matching
+    /// `sample`). The source window is read in bulk chunk slices.
+    fn resampled_physical_values(
+        &mut self,
+        channel: usize,
+        times: &[f64],
+    ) -> Result<Vec<f32>, String> {
+        let n = self.header.rows as usize;
+        if times.is_empty() {
+            return Ok(Vec::new());
+        }
+        if n == 0 || channel >= self.header.channels {
+            return Ok(vec![f32::NAN; times.len()]);
+        }
+        let mut first = f64::INFINITY;
+        let mut last = f64::NEG_INFINITY;
+        for &time in times {
+            if time.is_finite() {
+                first = first.min(time);
+                last = last.max(time);
+            }
+        }
+        if !first.is_finite() {
+            return Ok(vec![f32::NAN; times.len()]);
+        }
+        let from = self.bound_index(first, false)?.saturating_sub(1);
+        let to = (self.bound_index(last, true)? + 1).min(n).max(from);
+        let chunk_rows = self.header.chunk_rows as usize;
+        if chunk_rows == 0 {
+            return Ok(vec![f32::NAN; times.len()]);
+        }
+        let mut src_times: Vec<f64> = Vec::with_capacity(to.saturating_sub(from));
+        let mut src_values: Vec<f32> = Vec::with_capacity(to.saturating_sub(from));
+        let mut pos = from;
+        while pos < to {
+            let ci = pos / chunk_rows;
+            let local = pos - ci * chunk_rows;
+            let rows = self.chunks.get(ci).map(|chunk| chunk.rows as usize).unwrap_or(0);
+            if local >= rows {
+                break;
+            }
+            let stop = to.min((ci + 1) * chunk_rows).min(ci * chunk_rows + rows);
+            if stop <= pos {
+                break;
+            }
+            let count = stop - pos;
+            src_times.extend(self.time_values(ci, local, local + count)?);
+            src_values.extend(self.channel_values(ci, channel, local, local + count)?);
+            pos = stop;
+        }
+        let len = src_times.len();
+        let mut out = Vec::with_capacity(times.len());
+        for &time in times {
+            if !time.is_finite() || len == 0 {
+                out.push(f32::NAN);
+                continue;
+            }
+            let value = if time < src_times[0] {
+                src_values[0] as f64
+            } else if time > src_times[len - 1] {
+                src_values[len - 1] as f64
+            } else {
+                let upper = src_times.partition_point(|&t| t <= time);
+                if upper == 0 {
+                    src_values[0] as f64
+                } else if upper >= len {
+                    src_values[len - 1] as f64
+                } else {
+                    let t0 = src_times[upper - 1];
+                    let t1 = src_times[upper];
+                    let v0 = src_values[upper - 1] as f64;
+                    let v1 = src_values[upper] as f64;
+                    if time == t1 {
+                        v1
+                    } else if v0.is_finite() && v1.is_finite() && t1 > t0 {
+                        v0 + (v1 - v0) * ((time - t0) / (t1 - t0))
+                    } else if v0.is_finite() {
+                        v0
+                    } else {
+                        v1
+                    }
+                }
+            };
+            out.push(if value.is_finite() { value as f32 } else { f32::NAN });
+        }
+        Ok(out)
+    }
+
+    /// Bulk values of one math operand: the raw physical slice when unskewed,
+    /// or the channel resampled at each row time shifted by the operand skew.
+    fn math_operand_values(
+        &mut self,
+        ci: usize,
+        channel: usize,
+        start: usize,
+        end: usize,
+    ) -> Result<Vec<f32>, String> {
+        let skew = self.skew_of(channel);
+        if skew == 0.0 {
+            return self.channel_values(ci, channel, start, end);
+        }
+        let times = self.time_values(ci, start, end)?;
+        if times.is_empty() {
+            return Ok(Vec::new());
+        }
+        let shifted: Vec<f64> = times.iter().map(|time| time - skew).collect();
+        self.resampled_physical_values(channel, &shifted)
+    }
+
+    /// Bulk reference values for the A−REF math operation, shifted by the
+    /// reference channel's own skew when it has one.
+    fn math_reference_values(
+        &mut self,
+        ci: usize,
+        start: usize,
+        end: usize,
+    ) -> Result<Vec<f32>, String> {
+        let ref_channel = self.header.channels + MATH_CHANNELS;
+        let skew = self.skew_of(ref_channel);
+        if skew == 0.0 {
+            return self.reference_chunk_values(ci, start, end);
+        }
+        let count = end.saturating_sub(start);
+        if self.reference.is_none() || count == 0 {
+            return Ok(vec![f32::NAN; count]);
+        }
+        let times = self.time_values(ci, start, end)?;
+        let shifted: Vec<f64> = times.iter().map(|time| time - skew).collect();
+        let config = self.reference.clone().unwrap();
+        if self.ensure_reference().is_err() {
+            return Ok(vec![f32::NAN; shifted.len()]);
+        }
+        let Some(data) = self.reference_data.as_mut() else {
+            return Ok(vec![f32::NAN; shifted.len()]);
+        };
+        data.values_for_times(config.channel, &shifted)
+    }
+
     fn channel_values(
         &mut self,
         ci: usize,
@@ -930,9 +1119,9 @@ impl WaveFile {
             if math.a >= channels || (math_needs_b(math.op) && math.b >= channels) {
                 return Ok(Vec::new());
             }
-            let av = self.channel_values(ci, math.a, start, end)?;
+            let av = self.math_operand_values(ci, math.a, start, end)?;
             if math_uses_ref(math.op) {
-                let rv = self.reference_chunk_values(ci, start, end)?;
+                let rv = self.math_reference_values(ci, start, end)?;
                 return Ok(av
                     .iter()
                     .enumerate()
@@ -947,7 +1136,7 @@ impl WaveFile {
                     .collect());
             }
             let bv = if math_needs_b(math.op) {
-                self.channel_values(ci, math.b, start, end)?
+                self.math_operand_values(ci, math.b, start, end)?
             } else {
                 Vec::new()
             };
@@ -1144,6 +1333,7 @@ impl WaveFile {
             header: opened.header,
             chunks: opened.chunks,
             math: [None; MATH_CHANNELS],
+            skews: Vec::new(),
             reference: None,
             reference_data: None,
             time_cache: LruCache::new(TIME_CHUNK_CACHE),
@@ -1254,6 +1444,7 @@ impl WaveFile {
             header: Header::default(),
             chunks: Vec::new(),
             math: [None; MATH_CHANNELS],
+            skews: Vec::new(),
             reference: None,
             reference_data: None,
             time_cache: LruCache::new(TIME_CHUNK_CACHE),
@@ -1274,6 +1465,7 @@ impl WaveFile {
             wave.header = opened.header;
             wave.chunks = opened.chunks;
             wave.math = [None; MATH_CHANNELS];
+            wave.skews = Vec::new();
             wave.reference = None;
             wave.reference_data = None;
             wave.time_cache = LruCache::new(TIME_CHUNK_CACHE);
@@ -1350,11 +1542,12 @@ impl WaveFile {
         if targets.is_empty() {
             return this.with_mut(|wave| wave.snap_sync(time, left, right, &[]));
         }
-        let (path, math, reference) =
-            this.with(|wave| (wave.path.clone(), wave.math, wave.reference.clone()));
+        let (path, math, skews, reference) =
+            this.with(|wave| (wave.path.clone(), wave.math, wave.skews.clone(), wave.reference.clone()));
         blocking(move || {
             let mut wave = Self::open_sync(path)?;
             wave.math = math;
+            wave.skews = skews;
             wave.reference = reference;
             wave.snap_sync(time, left, right, &targets)
         })
@@ -1430,12 +1623,12 @@ impl WaveFile {
     ) -> Result<Vec<f64>, String> {
         let info = this.with(|wave| {
             if wave.ready() {
-                Some((wave.path.clone(), wave.math, wave.reference.clone()))
+                Some((wave.path.clone(), wave.math, wave.skews.clone(), wave.reference.clone()))
             } else {
                 None
             }
         });
-        let Some((path, math, reference)) = info else {
+        let Some((path, math, skews, reference)) = info else {
             return Ok(Vec::new());
         };
         blocking(move || -> Result<Vec<f64>, String> {
@@ -1446,6 +1639,7 @@ impl WaveFile {
                 header: opened.header,
                 chunks: opened.chunks,
                 math,
+                skews,
                 reference,
                 reference_data: None,
                 time_cache: LruCache::new(TIME_CHUNK_CACHE),
@@ -1475,12 +1669,12 @@ impl WaveFile {
     ) -> Result<Vec<f64>, String> {
         let info = this.with(|wave| {
             if wave.ready() {
-                Some((wave.path.clone(), wave.math, wave.reference.clone()))
+                Some((wave.path.clone(), wave.math, wave.skews.clone(), wave.reference.clone()))
             } else {
                 None
             }
         });
-        let Some((path, math, reference)) = info else {
+        let Some((path, math, skews, reference)) = info else {
             return Ok(Vec::new());
         };
         blocking(move || -> Result<Vec<f64>, String> {
@@ -1491,6 +1685,7 @@ impl WaveFile {
                 header: opened.header,
                 chunks: opened.chunks,
                 math,
+                skews,
                 reference,
                 reference_data: None,
                 time_cache: LruCache::new(TIME_CHUNK_CACHE),
@@ -1531,12 +1726,12 @@ impl WaveFile {
     ) -> Result<Vec<f64>, String> {
         let info = this.with(|wave| {
             if wave.ready() {
-                Some((wave.path.clone(), wave.math, wave.reference.clone()))
+                Some((wave.path.clone(), wave.math, wave.skews.clone(), wave.reference.clone()))
             } else {
                 None
             }
         });
-        let Some((path, math, reference)) = info else {
+        let Some((path, math, skews, reference)) = info else {
             return Ok(Vec::new());
         };
         blocking(move || -> Result<Vec<f64>, String> {
@@ -1547,6 +1742,7 @@ impl WaveFile {
                 header: opened.header,
                 chunks: opened.chunks,
                 math,
+                skews,
                 reference,
                 reference_data: None,
                 time_cache: LruCache::new(TIME_CHUNK_CACHE),
@@ -1571,12 +1767,12 @@ impl WaveFile {
     ) -> Result<Vec<f64>, String> {
         let info = this.with(|wave| {
             if wave.ready() {
-                Some((wave.path.clone(), wave.math, wave.reference.clone()))
+                Some((wave.path.clone(), wave.math, wave.skews.clone(), wave.reference.clone()))
             } else {
                 None
             }
         });
-        let Some((path, math, reference)) = info else {
+        let Some((path, math, skews, reference)) = info else {
             return Ok(Vec::new());
         };
         blocking(move || -> Result<Vec<f64>, String> {
@@ -1587,6 +1783,7 @@ impl WaveFile {
                 header: opened.header,
                 chunks: opened.chunks,
                 math,
+                skews,
                 reference,
                 reference_data: None,
                 time_cache: LruCache::new(TIME_CHUNK_CACHE),
@@ -1609,6 +1806,17 @@ impl WaveFile {
         })
         .await
         .map_err(|error| error.to_string())?
+    }
+
+    /// Sets per-channel time skews in microseconds, indexed by channel
+    /// (physical channels, then math slots, then the reference channel).
+    /// Non-finite values count as no skew. Math channels evaluate every operand
+    /// at its shifted time so skewed inputs stay aligned through the calculation.
+    pub fn set_skews(&mut self, skews: Vec<f64>) {
+        self.skews = skews
+            .into_iter()
+            .map(|value| if value.is_finite() { value } else { 0.0 })
+            .collect();
     }
 
     /// Configures the first virtual math channel M, at channel index `channels`.
@@ -1860,9 +2068,9 @@ impl WaveFile {
         if !(x1 > x0) || !(width > 0.0) {
             return Ok(());
         }
-        let Some((path, math, reference)) = this.with(|wave| {
+        let Some((path, math, skews, reference)) = this.with(|wave| {
             if wave.ready() && wave.header.rows > 0 {
-                Some((wave.path.clone(), wave.math, wave.reference.clone()))
+                Some((wave.path.clone(), wave.math, wave.skews.clone(), wave.reference.clone()))
             } else {
                 None
             }
@@ -1877,6 +2085,7 @@ impl WaveFile {
                 header: opened.header,
                 chunks: opened.chunks,
                 math,
+                skews,
                 reference,
                 reference_data: None,
                 time_cache: LruCache::new(TIME_CHUNK_CACHE),

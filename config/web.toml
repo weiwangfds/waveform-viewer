@@ -4,7 +4,7 @@
 # WAVEFORM_BIND, WEB_DIST_DIR, WAVEFORM_DATA_DIR, WAVEFORM_UPLOAD_DIR,
 # WAVEFORM_CHUNK_SIZE, WAVEFORM_MAX_UPLOAD_BYTES, WAVEFORM_CONFIG,
 # WAVEFORM_MAX_CONCURRENT_UPLOADS, WAVEFORM_MAX_CONCURRENT_CONVERSIONS,
-# WAVEFORM_MAX_CONCURRENT_QUERIES
+# WAVEFORM_MAX_CONCURRENT_QUERIES, WAVEFORM_DESKTOP_URL
 [server]
 bind = "0.0.0.0:8080"
 web_dist_dir = "./web-dist"
@@ -27,3 +27,9 @@ upload_dir = "./data/uploads"
 chunk_size = 8388608
 # Maximum upload size in bytes; 0 means unlimited.
 max_upload_bytes = 0
+
+[desktop]
+# Optional public download page for the desktop app (macOS/Windows/Linux).
+# When set, the web home page shows a "Desktop app" button linking there;
+# only public http/https URLs are accepted. Env: WAVEFORM_DESKTOP_URL.
+# download_url = "https://example.com/waveform-viewer/download"

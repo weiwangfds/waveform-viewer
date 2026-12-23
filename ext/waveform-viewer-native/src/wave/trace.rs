@@ -116,8 +116,12 @@ impl PathWriter {
     }
 
     fn finish(self) -> String {
-        // SAFETY: only ASCII commands/digits and UTF-8 `write!` output are appended.
-        unsafe { String::from_utf8_unchecked(self.d) }
+        // Only ASCII commands/digits and UTF-8 `write!` output are appended;
+        // validate safely and fall back losslessly rather than panicking.
+        match String::from_utf8(self.d) {
+            Ok(text) => text,
+            Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        }
     }
 }
 

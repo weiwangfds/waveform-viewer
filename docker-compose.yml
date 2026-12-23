@@ -10,6 +10,8 @@ services:
       WAVEFORM_DATA_DIR: /data
       WEB_DIST_DIR: /app/web
       WAVEFORM_BIND: 0.0.0.0:8080
+      # Optional: show a "Desktop app" download button in the web home page.
+      # WAVEFORM_DESKTOP_URL: https://example.com/waveform-viewer/download
     volumes:
       - waveform-data:/data
     restart: unless-stopped

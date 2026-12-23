@@ -54,8 +54,7 @@ function formatAmplitude(value: number, unit: string): string {
   const power = magnitude > 0 ? Math.max(-12, Math.min(9, 3 * Math.floor(Math.log10(magnitude) / 3))) : 0;
   const prefixes: Record<number, string> = { "-12": "p", "-9": "n", "-6": "µ", "-3": "m", "0": "", "3": "k", "6": "M", "9": "G" };
   const scaled = value / 10 ** power;
-  const digits = Math.abs(scaled) >= 100 ? 3 : Math.abs(scaled) >= 10 ? 4 : 5;
-  return `${Number(scaled.toPrecision(digits))} ${prefixes[power] ?? ""}${unit}`;
+  return `${scaled.toFixed(3)} ${prefixes[power] ?? ""}${unit}`;
 }
 
 export function SpectrumPanel(props: SpectrumPanelProps) {
@@ -212,7 +211,7 @@ export function SpectrumPanel(props: SpectrumPanelProps) {
     if (v.loading) return data()?.key === v.job.key ? t("measure.shortRange") : t("scope.calculating");
     return `${t("scope.spectrumPeak")} ${formatFrequencyHz(v.peakHz)} · ${
       Number.isFinite(v.peakAmp) ? formatAmplitude(v.peakAmp, "Vpk") : "—"
-    } · THD ${Number.isFinite(v.thd) ? `${v.thd.toFixed(2)}%` : "—"}`;
+    } · THD ${Number.isFinite(v.thd) ? `${v.thd.toFixed(3)}%` : "—"}`;
   });
 
   const warnings = computed(() => {
@@ -536,7 +535,7 @@ export function SpectrumPanel(props: SpectrumPanelProps) {
                 cx.lineTo(padLeft + plotW, y);
                 cx.stroke();
                 let label = "";
-                if (currentScale === "db") label = `${value.toFixed(0)} dB`;
+                if (currentScale === "db") label = `${value.toFixed(3)} dB`;
                 else if (currentScale === "vpk") label = formatAmplitude(value, "V");
                 else label = formatAmplitude(value, "V²/Hz");
                 cx.fillText(label, padLeft - 5, y);
