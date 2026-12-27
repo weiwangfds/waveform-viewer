@@ -5,8 +5,11 @@
 [![Build and Release](https://github.com/weiwangfds/waveform-viewer/actions/workflows/release.yml/badge.svg)](https://github.com/weiwangfds/waveform-viewer/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/release/weiwangfds/waveform-viewer)](https://github.com/weiwangfds/waveform-viewer/releases)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Try_in_browser-33e67a)](https://waveform-viewer-website.vercel.app/demo)
 
 An offline oscilloscope waveform viewer built with [NSH](https://nsh.dev) (TSX + Rust) for macOS, Windows and Linux. It ingests multi-channel CSV and mainstream oscilloscope binary exports, converts them into a disk-backed `.wfm` file with an M4 min/max pyramid, and renders large waveforms smoothly in a native desktop UI.
+
+**🌐 Try it in your browser — no install**: open the **[live demo](https://waveform-viewer-website.vercel.app/demo)** (the real web build running as WebAssembly, with seeded demo captures; demo uploads are capped at 5 MB and auto-deleted after 24 h), or visit the [project homepage](https://waveform-viewer-website.vercel.app) for screenshots, downloads and the blog.
 
 <p align="center">
   <img src="docs/screenshots/waveform-zoom-pan.gif" alt="Waveform Viewer zoom and pan demo" width="100%" />
@@ -132,7 +135,7 @@ Format references used for verification: [Tektronix `tm_data_types`](https://git
 
 ## Web deployment (Docker)
 
-A browser build is available with an NSH web frontend (`AppWeb.tsx`) and a Rust/Axum backend (`server/`) that reuses the same `.wfm` engine.
+A browser build is available with an NSH web frontend (`AppWeb.tsx`) and a Rust/Axum backend (`server/`) that reuses the same `.wfm` engine. A hosted instance of this web build runs at [waveform-viewer-website.vercel.app/demo](https://waveform-viewer-website.vercel.app/demo) — demo uploads there are capped at 5 MB and auto-deleted after 24 h.
 
 ```sh
 # Local image

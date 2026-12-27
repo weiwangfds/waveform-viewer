@@ -5,8 +5,11 @@
 [![Build and Release](https://github.com/weiwangfds/waveform-viewer/actions/workflows/release.yml/badge.svg)](https://github.com/weiwangfds/waveform-viewer/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/release/weiwangfds/waveform-viewer)](https://github.com/weiwangfds/waveform-viewer/releases)
+[![在线 Demo](https://img.shields.io/badge/在线_Demo-浏览器直接体验-33e67a)](https://waveform-viewer-website.vercel.app/zh/demo)
 
 离线示波器波形查看器，基于 [NSH](https://nsh.dev)（TSX + Rust）构建，支持 macOS、Windows 和 Linux。可导入多通道 CSV 与主流示波器二进制导出，并在后台转换为带 M4 min/max 金字塔的磁盘存储 `.wfm` 文件，在原生桌面界面中流畅浏览超大波形。
+
+**🌐 在线体验，无需安装**：直接打开 **[在线 Demo](https://waveform-viewer-website.vercel.app/zh/demo)**（真实 Web 版，WebAssembly 引擎在浏览器运行，内置常驻示例波形；Demo 上传限制 5 MB，数据 24 小时后自动删除），或访问[项目官网](https://waveform-viewer-website.vercel.app/zh)查看截图、下载与博客。
 
 <p align="center">
   <img src="docs/screenshots/waveform-zoom-pan.gif" alt="波形查看器放大缩小与拖动演示" width="100%" />
@@ -136,7 +139,7 @@
 
 ## Web 版本部署（Docker）
 
-提供浏览器版本：前端使用 NSH web（`AppWeb.tsx`），后端使用 Rust/Axum（`server/`），复用同一套 `.wfm` 波形引擎。
+提供浏览器版本：前端使用 NSH web（`AppWeb.tsx`），后端使用 Rust/Axum（`server/`），复用同一套 `.wfm` 波形引擎。该 Web 构建的托管实例运行在 [waveform-viewer-website.vercel.app/zh/demo](https://waveform-viewer-website.vercel.app/zh/demo)——Demo 实例上传限制 5 MB，数据 24 小时后自动删除。
 
 ```sh
 # 本地构建镜像
