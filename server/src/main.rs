@@ -1385,8 +1385,10 @@ async fn open_file(
     Ok(Json(OpenResponse { values }))
 }
 
-#[tokio::main]
-async fn main() {
+/// Build the full API router (plus the static fallback service) from the
+/// environment / config file. Used by the server binary and by serverless
+/// deployments that drive the router directly.
+pub fn build_app() -> Router {
     let app_config: AppConfig = match config::load_config() {
         Ok(config) => config,
         Err(error) => {
@@ -1397,7 +1399,6 @@ async fn main() {
     let data_dir = app_config.data_dir;
     let upload_dir = app_config.upload_dir;
     let web_dir = app_config.web_dist_dir;
-    let bind = app_config.bind;
 
     if let Err(error) = std::fs::create_dir_all(&data_dir) {
         eprintln!("failed to create data dir {}: {error}", data_dir.display());
@@ -1462,6 +1463,16 @@ async fn main() {
         .fallback_service(static_service)
         .layer(CorsLayer::new().allow_origin(Any).allow_methods(Any).allow_headers(Any));
 
+    app
+}
+
+#[tokio::main]
+async fn main() {
+    let app = build_app();
+    let bind = match config::load_config() {
+        Ok(config) => config.bind,
+        Err(_) => "0.0.0.0:8080".to_string(),
+    };
     let listener = match tokio::net::TcpListener::bind(&bind).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -1469,12 +1480,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    eprintln!(
-        "waveform-viewer-web listening on http://{bind} (data: {}, uploads: {}, web: {})",
-        state.data_dir.display(),
-        state.upload_dir.display(),
-        web_dir.display()
-    );
+    eprintln!("waveform-viewer-web listening on http://{bind}");
     if let Err(error) = axum::serve(listener, app).await {
         eprintln!("server error: {error}");
     }
