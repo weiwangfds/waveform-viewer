@@ -788,12 +788,8 @@ fn detect_delimiter(raw_lines: &[Vec<u8>]) -> Option<u8> {
     // commas in semicolon-delimited European exports (e.g. Rohde & Schwarz)
     // from outnumbering the actual semicolons.
     let mut scores = [(b',', 0usize, 0usize), (b';', 0usize, 0usize), (b'\t', 0usize, 0usize)];
-    let mut lines_seen = 0usize;
-    for line in raw_lines.iter().take(64) {
-        if line.is_empty() {
-            continue;
-        }
-        lines_seen += 1;
+    let sample = &raw_lines[..raw_lines.len().min(64)];
+    for line in sample {
         for (byte, lines, count) in scores.iter_mut() {
             let hits = line.iter().filter(|&&b| b == *byte).count();
             if hits > 0 {
@@ -802,14 +798,30 @@ fn detect_delimiter(raw_lines: &[Vec<u8>]) -> Option<u8> {
             }
         }
     }
-    if lines_seen == 0 {
-        return None;
-    }
+    // Without a header, decimal commas can appear on every line as well as
+    // outnumber the separators. Only break line-count ties by parsing fields.
+    let numeric_rows = |byte| {
+        sample
+            .iter()
+            .filter(|line| {
+                let mut columns = 0;
+                for field in Fields::new(line, Some(byte)).filter(|field| !field.is_empty()) {
+                    if !parse_number(field).is_finite() {
+                        return false;
+                    }
+                    columns += 1;
+                }
+                columns >= 2
+            })
+            .count()
+    };
     let mut best: Option<(u8, usize, usize)> = None;
     for (byte, lines, count) in scores {
         if count > 0
-            && best.is_none_or(|(_, best_lines, best_count)| {
-                (lines, count) > (best_lines, best_count)
+            && best.is_none_or(|(best_byte, best_lines, best_count)| {
+                lines > best_lines
+                    || (lines == best_lines
+                        && (numeric_rows(byte), count) > (numeric_rows(best_byte), best_count))
             })
         {
             best = Some((byte, lines, count));
