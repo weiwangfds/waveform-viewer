@@ -1930,6 +1930,44 @@ const CHANNELS: usize = 7;
         let _ = fs::remove_file(wvf);
     }
 
+    fn assert_headerless_capture(ext: &str, text: &str) {
+        let source = source_file("headerless", ext);
+        fs::write(&source, text).unwrap();
+        let (_, mut wave) = convert_and_open(&source, "headerless");
+        assert_eq!(wave.header.rows, 4);
+        assert_eq!(wave.header.channels, 2);
+        assert!((wave.header.step - 1000.0).abs() < 1e-6);
+        assert!((wave.header.span - 3000.0).abs() < 1e-6);
+        for i in 0..4 {
+            assert!((wave.y(0.0, i as f64) - (i as f64 + 1.5)).abs() < 1e-6);
+            assert!((wave.y(1.0, i as f64) - (i as f64 - 2.25)).abs() < 1e-6);
+        }
+        let wfm = wave.path.clone();
+        drop(wave);
+        let _ = fs::remove_file(source);
+        let _ = fs::remove_file(wfm);
+    }
+
+    const DECIMAL_COMMA: &str = "0,000;1,500;-2,250\n\
+                                 0,001;2,500;-1,250\n\
+                                 0,002;3,500;-0,250\n\
+                                 0,003;4,500;0,750\n";
+
+    #[test]
+    fn headerless_semicolon_with_decimal_commas() {
+        assert_headerless_capture("csv", DECIMAL_COMMA);
+    }
+
+    #[test]
+    fn headerless_tab_with_decimal_commas() {
+        assert_headerless_capture("tsv", &DECIMAL_COMMA.replace(';', "\t"));
+    }
+
+    #[test]
+    fn headerless_comma_with_tab_padding() {
+        assert_headerless_capture("csv", &DECIMAL_COMMA.replace(',', ".").replace(';', ",\t"));
+    }
+
     #[test]
     fn semicolon_csv_with_decimal_comma_imports() {
         let source = source_file("euro", "csv");
